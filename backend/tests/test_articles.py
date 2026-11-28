@@ -126,10 +126,11 @@ class TestListArticles:
             "word_count",
             "excerpt",
             "last_opened_at",
-            "progress_percent",
             "song",
             "saved_words_count",
         }
+        # Reading progress was removed: no per-item progress, not even as null.
+        assert "progress_percent" not in body["items"][0]
 
     def test_does_not_list_other_users_articles(
         self, client: TestClient, db_session: Session
@@ -263,28 +264,16 @@ class TestListArticles:
         titles = [item["title"] for item in response.json()["items"]]
         assert titles == ["Second", "First"]
 
-    def test_progress_percent_is_null_until_a_position_is_saved(
+    def test_last_opened_at_is_null_until_the_article_is_opened(
         self, client: TestClient, db_session: Session
     ) -> None:
         _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
-        client.post("/api/v1/articles", json={"original_text": "Ein kurzer Text."})
-
-        item = client.get("/api/v1/articles").json()["items"][0]
-
-        assert item["last_opened_at"] is None
-        assert item["progress_percent"] is None
-
-    def test_progress_percent_reflects_saved_reading_position(
-        self, client: TestClient, db_session: Session
-    ) -> None:
-        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
-        # "Ein kurzer Text." has 16 code points; offset 8 is the halfway point.
         created = client.post("/api/v1/articles", json={"original_text": "Ein kurzer Text."}).json()
-        client.patch(f"/api/v1/articles/{created['id']}/position", json={"offset": 8})
+        assert client.get("/api/v1/articles").json()["items"][0]["last_opened_at"] is None
 
-        item = client.get("/api/v1/articles").json()["items"][0]
+        client.post(f"/api/v1/articles/{created['id']}/open")
 
-        assert item["progress_percent"] == 50.0
+        assert client.get("/api/v1/articles").json()["items"][0]["last_opened_at"] is not None
 
 
 class TestGetArticle:
@@ -419,56 +408,30 @@ class TestOpenArticle:
         assert response.status_code == 404
 
 
-class TestUpdateReadingPosition:
-    def test_owner_can_save_a_valid_position(self, client: TestClient, db_session: Session) -> None:
+class TestReadingProgressRemoved:
+    def test_position_endpoint_no_longer_exists(
+        self, client: TestClient, db_session: Session
+    ) -> None:
         _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
         created = client.post("/api/v1/articles", json={"original_text": "Ein kurzer Text."}).json()
 
         response = client.patch(f"/api/v1/articles/{created['id']}/position", json={"offset": 8})
 
-        assert response.status_code == 200
-        assert response.json()["reading_position"] == 8
-
-    def test_rejects_negative_offset(self, client: TestClient, db_session: Session) -> None:
-        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
-        created = client.post("/api/v1/articles", json={"original_text": "Ein kurzer Text."}).json()
-
-        response = client.patch(f"/api/v1/articles/{created['id']}/position", json={"offset": -1})
-
-        assert response.status_code == 422
-
-    def test_rejects_offset_past_the_end_of_the_text(
-        self, client: TestClient, db_session: Session
-    ) -> None:
-        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
-        created = client.post("/api/v1/articles", json={"original_text": "Ein kurzer Text."}).json()
-
-        response = client.patch(f"/api/v1/articles/{created['id']}/position", json={"offset": 999})
-
-        assert response.status_code == 422
-
-    def test_accepts_offset_equal_to_text_length(
-        self, client: TestClient, db_session: Session
-    ) -> None:
-        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
-        created = client.post("/api/v1/articles", json={"original_text": "Ein kurzer Text."}).json()
-
-        response = client.patch(f"/api/v1/articles/{created['id']}/position", json={"offset": 16})
-
-        assert response.status_code == 200
-        assert response.json()["reading_position"] == 16
-
-    def test_other_user_gets_404_not_403(self, client: TestClient, db_session: Session) -> None:
-        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
-        created = client.post(
-            "/api/v1/articles", json={"original_text": "Alex's private text."}
-        ).json()
-        client.post("/api/v1/auth/logout")
-
-        _login_as(client, db_session, username="bailey_jones", email="bailey@example.com")
-        response = client.patch(f"/api/v1/articles/{created['id']}/position", json={"offset": 1})
-
+        # The router's own 404 (no such route), not the endpoint's "Article not found".
         assert response.status_code == 404
+        assert response.json() == {"detail": "Not Found"}
+
+    def test_article_detail_has_no_position_or_progress(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        created = client.post("/api/v1/articles", json={"original_text": "Ein kurzer Text."}).json()
+
+        body = client.post(f"/api/v1/articles/{created['id']}/open").json()
+
+        assert "reading_position" not in body
+        assert "progress_percent" not in body
+        assert body["last_opened_at"] is not None
 
 
 @contextmanager

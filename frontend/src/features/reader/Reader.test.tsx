@@ -91,7 +91,6 @@ interface MockFetchOptions {
   translateResponse?: Record<string, unknown>
   translateStatus?: number
   saveResponse?: Record<string, unknown>
-  readingPosition?: number | null
   decks?: MockDeck[]
   // Initial deck membership for 'vocab-item-1' (the default save/occurrence item id below) -
   // lets a test start from an "already saved and already in a deck" state.
@@ -104,7 +103,6 @@ function mockFetch(options: MockFetchOptions = {}) {
     dictionaryEntry = null,
     translateStatus = 200,
     saveResponse,
-    readingPosition = null,
   } = options
   const decks = (options.decks ?? []).map((deck) => ({ ...deck }))
   let vocabularyItemDeckIds = [...(options.vocabularyItemDeckIds ?? [])]
@@ -125,7 +123,6 @@ function mockFetch(options: MockFetchOptions = {}) {
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       original_text: ORIGINAL_TEXT,
-      reading_position: readingPosition,
     }
   }
 
@@ -253,9 +250,6 @@ function mockFetch(options: MockFetchOptions = {}) {
     if (path.endsWith(`/articles/${ARTICLE_ID}/open`) && init?.method === 'POST') {
       return Promise.resolve(jsonResponse(articleBody()))
     }
-    if (path.endsWith(`/articles/${ARTICLE_ID}/position`) && init?.method === 'PATCH') {
-      return Promise.resolve(jsonResponse(articleBody()))
-    }
     if (path.endsWith(`/articles/${ARTICLE_ID}`) && (init?.method ?? 'GET') === 'DELETE') {
       // A 204 response must have a null body — JSON.stringify(null) would produce the string
       // "null", which the Fetch spec rejects for a null-body status.
@@ -321,18 +315,23 @@ describe('Reader', () => {
     })
   })
 
-  it('restores scroll position to the saved reading_position once the article loads', async () => {
+  it('opens at the top and never saves a reading position', async () => {
     const scrollIntoViewMock = vi.fn()
     Element.prototype.scrollIntoView = scrollIntoViewMock
-    vi.stubGlobal('fetch', mockFetch({ readingPosition: NACHT_START }))
-    renderReader()
+    const fetchMock = mockFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const { unmount } = renderReader()
     await screen.findByText('Nacht', { exact: false })
 
-    await waitFor(() => {
-      expect(scrollIntoViewMock).toHaveBeenCalled()
-    })
-    const nachtButton = screen.getByRole('button', { name: 'Nacht' })
-    expect(scrollIntoViewMock.mock.instances).toContain(nachtButton)
+    fireEvent.scroll(window)
+    window.dispatchEvent(new Event('pagehide'))
+    unmount()
+
+    expect(scrollIntoViewMock).not.toHaveBeenCalled()
+    const positionCalls = fetchMock.mock.calls.filter((call) =>
+      String(call[0]).includes('/position'),
+    )
+    expect(positionCalls).toHaveLength(0)
   })
 
   it('navigates back to the reading library, not the dashboard', async () => {

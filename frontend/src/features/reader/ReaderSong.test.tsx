@@ -81,7 +81,6 @@ function mockFetch(options: MockOptions = {}) {
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     original_text: options.lyrics ?? LYRICS,
-    reading_position: null,
     song: null,
   }
   const selectionError = options.selectionErrorCode
@@ -135,7 +134,7 @@ function mockFetch(options: MockOptions = {}) {
       )
     }
     if (path === '/api/v1/decks') return Promise.resolve(jsonResponse({ items: [] }))
-    if (path.endsWith('/open') || path.endsWith('/position') || path.endsWith(ARTICLE_ID)) {
+    if (path.endsWith('/open') || path.endsWith(ARTICLE_ID)) {
       return Promise.resolve(jsonResponse(article))
     }
     return Promise.reject(new Error(`Unexpected fetch: ${rawUrl}`))

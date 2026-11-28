@@ -21,7 +21,7 @@ from sqlalchemy import Date, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.models import Article, Flashcard, ReviewLog, User, VocabularyItem
-from app.services.article_service import list_articles_for_user
+from app.services.article_service import most_recently_opened_article
 from app.services.review_service import get_summary
 from app.services.scheduler import RATINGS
 
@@ -29,7 +29,6 @@ from app.services.scheduler import RATINGS
 # interval has grown past three weeks - an editorial threshold, not derived from the
 # scheduler itself.
 MATURE_INTERVAL_DAYS = 21
-RECENT_ARTICLES_TO_SCAN = 20
 
 
 def _local_midnight_utc(local_date: date, tz: str) -> datetime:
@@ -106,13 +105,10 @@ def _recommendation(
         card_word = "card" if due_now == 1 else "cards"
         return "review", f"You have {due_now} {card_word} due", None
 
-    recent_articles = list_articles_for_user(
-        db, user, page=1, page_size=RECENT_ARTICLES_TO_SCAN, sort="recent"
-    )
-    for article, progress_percent, _ in recent_articles:
-        if progress_percent is None or progress_percent < 100:
-            title = article.title or "your text"
-            return "continue_reading", f'Pick up where you left off in "{title}"', article.id
+    article = most_recently_opened_article(db, user)
+    if article is not None:
+        title = article.title or "your text"
+        return "continue_reading", f'Keep reading "{title}"', article.id
 
     return "add_text", "Add a new text to keep building your vocabulary", None
 

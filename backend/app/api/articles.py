@@ -15,7 +15,6 @@ from app.schemas.article import (
     ArticleKindCounts,
     ArticleListItem,
     ArticleListResponse,
-    ArticlePositionUpdate,
     ArticleRead,
     ArticleUpdate,
     SongMetadataRead,
@@ -39,7 +38,6 @@ from app.services.article_service import (
     get_article_for_user,
     list_articles_for_user,
     open_article,
-    set_reading_position,
     update_article,
 )
 from app.services.deck_service import song_deck_id_for_article
@@ -75,9 +73,7 @@ def _excerpt(text: str, kind: str = "text") -> str | None:
     return collapsed[:EXCERPT_MAX_LENGTH].rstrip() + "â€¦"
 
 
-def _to_list_item(
-    article: Article, progress_percent: float | None, saved_words_count: int | None = None
-) -> ArticleListItem:
+def _to_list_item(article: Article, saved_words_count: int | None = None) -> ArticleListItem:
     return ArticleListItem(
         id=article.id,
         kind=article.kind,
@@ -89,22 +85,15 @@ def _to_list_item(
         word_count=_word_count(article.original_text),
         excerpt=_excerpt(article.original_text, article.kind),
         last_opened_at=article.last_opened_at,
-        progress_percent=progress_percent,
         song=SongMetadataRead.model_validate(article.song) if article.song is not None else None,
         saved_words_count=saved_words_count,
     )
 
 
 def to_article_read(article: Article, song_deck_id: uuid.UUID | None = None) -> ArticleRead:
-    progress_percent = (
-        None
-        if article.reading_position is None
-        else article.reading_position * 100.0 / len(article.original_text)
-    )
     return ArticleRead(
-        **_to_list_item(article, progress_percent).model_dump(),
+        **_to_list_item(article).model_dump(),
         original_text=article.original_text,
-        reading_position=article.reading_position,
         song_deck_id=song_deck_id,
     )
 
@@ -213,25 +202,6 @@ def open(
     if article is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
     article = open_article(db, article)
-    return _read_for_user(db, user, article)
-
-
-@router.patch("/{article_id}/position", response_model=ArticleRead)
-def update_position(
-    article_id: uuid.UUID,
-    data: ArticlePositionUpdate,
-    user: User = Depends(get_current_verified_user),
-    db: Session = Depends(get_db),
-) -> ArticleRead:
-    article = get_article_for_user(db, user, article_id)
-    if article is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
-    if data.offset > len(article.original_text):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="offset is beyond the end of the article",
-        )
-    article = set_reading_position(db, article, data.offset)
     return _read_for_user(db, user, article)
 
 

@@ -19,7 +19,6 @@ const SONG: ArticleListItem = {
   word_count: 120,
   excerpt: "Ich lauf' durch die Nacht / Und die Stadt ist noch wach",
   last_opened_at: '2026-01-05T00:00:00Z',
-  progress_percent: 40,
   saved_words_count: 3,
   song: {
     title: 'Nachtlicht',
@@ -44,7 +43,6 @@ const TEXT_FIRST: ArticleListItem = {
   word_count: 120,
   excerpt: 'Ein kurzer Auszug aus dem ersten Text...',
   last_opened_at: null,
-  progress_percent: null,
   saved_words_count: 1,
   song: null,
 }
@@ -196,7 +194,8 @@ describe('ReaderLibrary', () => {
       )
       expect(within(songLink).getByText('Die Erfundenen · 2021')).toBeInTheDocument()
       expect(within(songLink).getByText('3 words saved')).toBeInTheDocument()
-      expect(within(songLink).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
+      // Reading progress was removed from the library.
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
       expect(within(songLink).getByRole('img')).toHaveAttribute(
         'src',
         SONG.song!.cover_thumbnail_url,

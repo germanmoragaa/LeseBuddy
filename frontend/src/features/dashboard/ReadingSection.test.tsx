@@ -17,7 +17,6 @@ const ARTICLES: ArticleListItem[] = [
     word_count: 240,
     excerpt: 'Wie wir im Alltag nachhaltiger leben können...',
     last_opened_at: '2026-01-05T00:00:00Z',
-    progress_percent: 40,
     kind: 'text',
     song: null,
   },
@@ -31,7 +30,6 @@ const ARTICLES: ArticleListItem[] = [
     word_count: 180,
     excerpt: 'Warum Zeit allein genau das sein kann, was wir brauchen.',
     last_opened_at: null,
-    progress_percent: null,
     kind: 'text',
     song: null,
   },
@@ -48,7 +46,6 @@ const SONG_ARTICLE: ArticleListItem = {
   word_count: 120,
   excerpt: "Ich lauf' durch die Nacht / Und die Stadt ist noch wach",
   last_opened_at: '2026-01-06T00:00:00Z',
-  progress_percent: null,
   kind: 'song',
   song: {
     title: 'Nachtlicht',
@@ -119,7 +116,8 @@ describe('ReadingSection', () => {
     })
     expect(screen.getByText(ARTICLES[1].title!)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /continue reading/i })).toBeInTheDocument()
-    expect(screen.getByRole('progressbar')).toBeInTheDocument()
+    // Reading progress was removed: no progress bars on the featured card or the list.
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
     // Reading-time estimates were removed: meaningless for song lyrics.
     expect(screen.queryByText(/min read/i)).not.toBeInTheDocument()
   })

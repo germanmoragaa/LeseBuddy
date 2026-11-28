@@ -3,7 +3,6 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { Badge } from '../../../components/Badge'
-import { ProgressBar } from '../../../components/ProgressBar'
 import { SongCover } from '../../../components/SongCover'
 import type { ArticleListItem } from '../../../types/article'
 import { ItemActionsMenu } from './ItemActionsMenu'
@@ -122,9 +121,6 @@ export function LibraryCard(props: LibraryItemProps) {
           <span className="mt-0.5 block truncate text-[11px] text-muted">
             {itemSubtitle(article)}
           </span>
-          {article.progress_percent !== null && (
-            <ProgressBar value={article.progress_percent} className="mt-2" />
-          )}
           <span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
             <SavedWords count={article.saved_words_count} />
             <span className="text-[10px] text-muted">{activityLabel(article)}</span>
@@ -191,9 +187,6 @@ export function LibraryRow(props: LibraryItemProps) {
         <span className="hidden min-w-0 md:block">
           {article.excerpt && (
             <span className="block truncate text-[11px] text-muted">{article.excerpt}</span>
-          )}
-          {article.progress_percent !== null && (
-            <ProgressBar value={article.progress_percent} className="mt-1.5 max-w-[160px]" />
           )}
         </span>
         <span className="hidden flex-col items-end gap-1 md:flex">

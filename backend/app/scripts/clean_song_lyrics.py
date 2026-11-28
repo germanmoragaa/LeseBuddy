@@ -6,8 +6,8 @@ Applies the same cleanup new song saves get (app/services/lyrics_cleanup.py). Sa
 occurrences point into original_text by code-point offset, so an article is only rewritten when
 every occurrence lies entirely inside the unchanged prefix of the text - i.e. the cleanup only
 removes text after the last saved word. Any other article is skipped and reported, never
-rewritten. Rewritten articles drop their stored NLP analysis (recomputed on next open); a
-reading position past the unchanged prefix is cleared. Re-running is a no-op.
+rewritten. Rewritten articles drop their stored NLP analysis (recomputed on next open).
+Re-running is a no-op.
 """
 
 import argparse
@@ -28,7 +28,6 @@ class CleanupStats:
     already_clean: int = 0
     cleaned: int = 0
     characters_removed: int = 0
-    reading_positions_cleared: int = 0
     # Articles left untouched because cleaning would move a saved occurrence's offsets.
     skipped_article_ids: list[uuid.UUID] = field(default_factory=list)
 
@@ -72,9 +71,6 @@ def clean_song_lyrics(db: Session, *, dry_run: bool = False) -> CleanupStats:
         if dry_run:
             continue
         article.original_text = cleaned
-        if article.reading_position is not None and article.reading_position > unchanged_prefix:
-            article.reading_position = None
-            stats.reading_positions_cleared += 1
         # Token offsets in the stored analysis no longer match the text.
         db.execute(delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id))
 

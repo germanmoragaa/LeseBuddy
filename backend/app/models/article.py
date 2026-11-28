@@ -7,7 +7,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
-    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -43,7 +42,6 @@ class Article(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     original_text: Mapped[str] = mapped_column(Text, nullable=False)
     language: Mapped[str] = mapped_column(String(8), nullable=False, server_default="de")
     last_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    reading_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Present only when kind == "song". Deletion is left to the database's ON DELETE CASCADE
     # (passive_deletes) rather than having the ORM load the song just to delete it.

@@ -3,7 +3,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Literal, NamedTuple
 
-from sqlalchemy import ColumnElement, case, delete, func, nulls_last, or_, select
+from sqlalchemy import ColumnElement, delete, func, nulls_last, or_, select
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from app.models import Article, ArticleVocabulary, Song, User
@@ -16,7 +16,6 @@ ArticleKindFilter = Literal["all", "song", "text"]
 
 class ArticleRow(NamedTuple):
     article: Article
-    progress_percent: float | None
     saved_words_count: int
 
 
@@ -87,13 +86,6 @@ def list_articles_for_user(
     q: str | None = None,
     kind: ArticleKindFilter = "all",
 ) -> list[ArticleRow]:
-    # progress_percent is computed in SQL (rather than from the already-loaded
-    # original_text in Python) so it stays next to the ORDER BY it informs and is trivial
-    # to extend to a server-side progress filter later.
-    progress_percent = case(
-        (Article.reading_position.is_(None), None),
-        else_=Article.reading_position * 100.0 / func.char_length(Article.original_text),
-    ).label("progress_percent")
     # Distinct words saved from this article: a correlated subquery in the same SELECT, so
     # the page costs one query however many articles it has.
     saved_words_count = (
@@ -114,7 +106,7 @@ def list_articles_for_user(
     }[sort]
 
     rows = db.execute(
-        select(Article, progress_percent, saved_words_count)
+        select(Article, saved_words_count)
         # One LEFT OUTER JOIN for the whole page (also used by search and sorting), loaded
         # into Article.song instead of a lazy load per song article.
         .outerjoin(Song, Song.article_id == Article.id)
@@ -125,7 +117,17 @@ def list_articles_for_user(
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
-    return [ArticleRow(article, percent, count) for article, percent, count in rows]
+    return [ArticleRow(article, count) for article, count in rows]
+
+
+def most_recently_opened_article(db: Session, user: User) -> Article | None:
+    """The user's article with the latest last_opened_at; never-opened articles don't count."""
+    return db.scalar(
+        select(Article)
+        .where(Article.user_id == user.id, Article.last_opened_at.is_not(None))
+        .order_by(Article.last_opened_at.desc(), Article.id)
+        .limit(1)
+    )
 
 
 def count_articles_for_user(
@@ -159,13 +161,6 @@ def update_article(db: Session, article: Article, title: str) -> Article:
 
 def open_article(db: Session, article: Article) -> Article:
     article.last_opened_at = datetime.now(UTC)
-    db.commit()
-    db.refresh(article)
-    return article
-
-
-def set_reading_position(db: Session, article: Article, offset: int) -> Article:
-    article.reading_position = offset
     db.commit()
     db.refresh(article)
     return article

@@ -261,10 +261,6 @@ export function openArticle(articleId: string): Promise<Article> {
   return apiPost<Article>(`/articles/${articleId}/open`, {})
 }
 
-export function updateReadingPosition(articleId: string, offset: number): Promise<Article> {
-  return apiPatch<Article>(`/articles/${articleId}/position`, { offset })
-}
-
 // Longer than DEFAULT_TIMEOUT_MS: spaCy analysis can take ~3s on long texts, plus margin for
 // a cold first-load model init or a slower dev machine.
 const ANALYSIS_TIMEOUT_MS = 30_000

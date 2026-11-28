@@ -122,7 +122,6 @@ function mockFetch(options: MockOptions = {}) {
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       original_text: LYRICS,
-      reading_position: null,
       song: kind === 'song' ? SONG : null,
       song_deck_id: songDeckId,
     }
@@ -203,7 +202,7 @@ function mockFetch(options: MockOptions = {}) {
     if (vocabularyItemMatch && method === 'GET') {
       return Promise.resolve(jsonResponse(vocabularyItem(vocabularyItemMatch[1])))
     }
-    if (path.endsWith('/open') || path.endsWith('/position') || path.endsWith(ARTICLE_ID)) {
+    if (path.endsWith('/open') || path.endsWith(ARTICLE_ID)) {
       return Promise.resolve(jsonResponse(article()))
     }
     return Promise.reject(new Error(`Unexpected fetch: ${method} ${rawUrl}`))

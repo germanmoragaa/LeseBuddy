@@ -4,7 +4,6 @@ import { useNavigate } from 'react-router'
 import { Badge } from '../../components/Badge'
 import { Button } from '../../components/Button'
 import { Card } from '../../components/Card'
-import { ProgressBar } from '../../components/ProgressBar'
 import { SongCover } from '../../components/SongCover'
 import { formatRelativeTime } from '../../lib/relativeTime'
 import type { ArticleListItem } from '../../types/article'
@@ -88,13 +87,6 @@ export function ReadingSection() {
               <div className="mb-3" />
             )}
             {featured.excerpt && <p className="mb-4 text-xs text-muted">{featured.excerpt}</p>}
-            {featured.progress_percent !== null && (
-              <ProgressBar
-                value={featured.progress_percent}
-                tone="accent"
-                className="mb-5 max-w-[320px]"
-              />
-            )}
             <Button onClick={() => navigate(`/app/reader/${featured.id}`)}>
               Continue reading <ArrowRight size={17} aria-hidden="true" />
             </Button>
@@ -119,9 +111,6 @@ export function ReadingSection() {
                 <small className="mt-0.5 block truncate text-[9px] text-muted">
                   {article.song ? artistAndYear(article.song) : article.excerpt}
                 </small>
-                {article.progress_percent !== null && (
-                  <ProgressBar value={article.progress_percent} className="mt-1.5 max-w-[160px]" />
-                )}
               </span>
               <span className="hidden text-[9px] text-muted lg:block">
                 {activitySummary(article)}

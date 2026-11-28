@@ -310,7 +310,6 @@ class TestCleanExistingSongs:
         user = make_user(db_session, email="alex@example.com")
         article = make_song(db_session, user, lyrics="7 Contributors\nZeile eins\nZeile zwei")
         db_session.add(ArticleAnalysis(article_id=article.id, analysis_version=1, results={}))
-        article.reading_position = 20
         db_session.flush()
 
         stats = clean_song_lyrics(db_session)
@@ -318,7 +317,6 @@ class TestCleanExistingSongs:
         assert (stats.songs_checked, stats.cleaned, stats.skipped_article_ids) == (1, 1, [])
         db_session.refresh(article)
         assert article.original_text == "Zeile eins\nZeile zwei"
-        assert article.reading_position is None
         assert db_session.scalar(select(ArticleAnalysis)) is None
 
     def test_cleans_when_saved_words_are_before_the_removed_text(self, db_session: Session) -> None:

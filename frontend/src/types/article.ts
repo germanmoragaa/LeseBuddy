@@ -29,7 +29,6 @@ export interface ArticleListItem {
   word_count: number
   excerpt: string | null
   last_opened_at: string | null
-  progress_percent: number | null
   // Null unless kind === 'song'.
   song: SongMetadata | null
   // Distinct words saved from this article — set by the list endpoint only.
@@ -38,7 +37,6 @@ export interface ArticleListItem {
 
 export interface Article extends ArticleListItem {
   original_text: string
-  reading_position: number | null
   // The current user's song deck for this song, if created. Always null for texts.
   song_deck_id?: string | null
 }

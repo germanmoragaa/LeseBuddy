@@ -44,7 +44,6 @@ class ArticleListItem(BaseModel):
     word_count: int
     excerpt: str | None
     last_opened_at: datetime | None
-    progress_percent: float | None
     # Null unless kind == "song".
     song: SongMetadataRead | None
     # Distinct vocabulary items saved from this article. Computed by the list endpoint only;
@@ -54,7 +53,6 @@ class ArticleListItem(BaseModel):
 
 class ArticleRead(ArticleListItem):
     original_text: str
-    reading_position: int | None
     # The current user's song deck for this article (POST /decks/from-article/{id}), if any.
     # Always null for texts.
     song_deck_id: UUID | None = None
@@ -88,7 +86,3 @@ class ArticleBulkDeleteResponse(BaseModel):
 
 class ArticleUpdate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
-
-
-class ArticlePositionUpdate(BaseModel):
-    offset: int = Field(ge=0)

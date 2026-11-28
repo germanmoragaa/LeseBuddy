@@ -25,10 +25,8 @@ function savedArticle(id: string) {
       word_count: 11,
       excerpt: null,
       last_opened_at: null,
-      progress_percent: null,
       song: null,
       original_text: SAMPLE_LYRICS,
-      reading_position: null,
     },
     201,
   )

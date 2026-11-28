@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from factories import make_user
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_clock
@@ -297,29 +298,49 @@ class TestRecommendation:
         assert overview["recommendation"]["type"] == "review"
         assert "1" in overview["recommendation"]["reason"]
 
-    def test_continue_reading_when_nothing_due_but_an_article_is_unfinished(
+    def test_continue_reading_suggests_the_most_recently_opened_article(
         self, client: TestClient, db_session: Session
     ) -> None:
         _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
         _freeze_clock(NOW)
-        article_id = _create_article(client, "Ein kurzer Text zum Lesen.")
-        client.patch(f"/api/v1/articles/{article_id}/position", json={"offset": 5})
+        older = _create_article(client, "Ein älterer Text.")
+        newer = _create_article(client, "Ein neuerer Text.")
+        # Added last but never opened: doesn't count as "opened".
+        _create_article(client, "Ein ungeöffneter Text.")
+        for article_id, hours_ago in ((older, 2), (newer, 1)):
+            db_session.execute(
+                update(Article)
+                .where(Article.id == uuid.UUID(article_id))
+                .values(last_opened_at=NOW - timedelta(hours=hours_ago))
+            )
+        db_session.flush()
 
-        overview = _get_overview(client)
-        assert overview["recommendation"]["type"] == "continue_reading"
-        assert overview["recommendation"]["article_id"] == article_id
+        recommendation = _get_overview(client)["recommendation"]
+        assert recommendation["type"] == "continue_reading"
+        assert recommendation["article_id"] == newer
+        assert recommendation["reason"] == 'Keep reading "your text"'
 
-    def test_add_text_when_everything_is_already_read(
+    def test_continue_reading_uses_the_title(self, client: TestClient, db_session: Session) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        _freeze_clock(NOW)
+        created = client.post(
+            "/api/v1/articles", json={"title": "Herbstwind", "original_text": "Ein Text."}
+        ).json()
+        client.post(f"/api/v1/articles/{created['id']}/open")
+
+        recommendation = _get_overview(client)["recommendation"]
+        assert recommendation["reason"] == 'Keep reading "Herbstwind"'
+
+    def test_add_text_when_no_article_was_ever_opened(
         self, client: TestClient, db_session: Session
     ) -> None:
         _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
         _freeze_clock(NOW)
-        text = "Ein kurzer Text."
-        article_id = _create_article(client, text)
-        client.patch(f"/api/v1/articles/{article_id}/position", json={"offset": len(text)})
+        _create_article(client, "Ein kurzer Text.")
 
         overview = _get_overview(client)
         assert overview["recommendation"]["type"] == "add_text"
+        assert overview["recommendation"]["article_id"] is None
 
 
 class TestActivity:

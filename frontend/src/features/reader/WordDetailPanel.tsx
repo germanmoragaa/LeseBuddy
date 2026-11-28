@@ -394,7 +394,8 @@ export function WordDetailPanel({
             )}
             {dictionaryQuery.data?.entry && (
               <div className="mt-2">
-                {dictionaryQuery.data.entry.plural && (
+                {/* Nouns only: a verb's "plural" would be an inflected form ("wisset!"). */}
+                {dictionaryQuery.data.entry.pos === 'noun' && dictionaryQuery.data.entry.plural && (
                   <p className="text-sm text-muted">
                     Plural: <span className="text-ink">{dictionaryQuery.data.entry.plural}</span>
                   </p>

@@ -4,9 +4,10 @@ from pathlib import Path
 import pytest
 from factories import make_user
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from app.models import ArticleVocabulary, VocabularyItem
+from app.models import ArticleVocabulary, DictionaryEntry, VocabularyItem
 from app.scripts.import_dictionary import import_dictionary
 from app.services import vocabulary_service
 
@@ -328,3 +329,39 @@ class TestArticleDeletionPolicy:
         assert get_item_response.status_code == 200
         assert get_item_response.json()["occurrences"] == []
         assert db_session.query(ArticleVocabulary).count() == 0
+
+
+PLURALS_FIXTURE_PATH = str(Path(__file__).parent / "fixtures" / "dictionary" / "plurals.jsonl")
+
+
+class TestPluralSnapshotNounsOnly:
+    def test_verb_snapshot_has_no_plural_even_with_a_stale_dictionary_row(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        import_dictionary(PLURALS_FIXTURE_PATH, "test-version", db=db_session)
+        # A row as the old import left it.
+        db_session.execute(
+            update(DictionaryEntry)
+            .where(DictionaryEntry.lemma == "wissen")
+            .values(plural="wisset!")
+        )
+        db_session.flush()
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article_id = _create_article(client, "Ich wüsste es gern.")
+        start, end = _token_span(client, article_id, "wüsste")
+
+        item = _save(client, article_id, start, end).json()["item"]
+
+        assert item["part_of_speech"] == "VERB"
+        assert "plural" not in item["grammar_metadata"]
+        assert "plural_only" not in item["grammar_metadata"]
+
+    def test_noun_snapshot_keeps_its_plural(self, client: TestClient, db_session: Session) -> None:
+        import_dictionary(PLURALS_FIXTURE_PATH, "test-version", db=db_session)
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article_id = _create_article(client, "Das Haus ist alt.")
+        start, end = _token_span(client, article_id, "Haus")
+
+        item = _save(client, article_id, start, end).json()["item"]
+
+        assert item["grammar_metadata"]["plural"] == "Häuser"

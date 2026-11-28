@@ -4,6 +4,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, CreatedAtMixin, UUIDPrimaryKeyMixin
 
+# The dataset's `pos` for common nouns: the only entries that carry a plural.
+DATASET_NOUN_POS = "noun"
+
 
 class DictionaryEntry(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     """One row per Wiktionary sense-bearing headword+pos, imported from kaikki.org's
@@ -31,7 +34,15 @@ class DictionaryEntry(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     # nouns still need a nominative article ("die") shown even though they have no singular
     # gender to derive it from — see app/schemas/dictionary.py's article derivation.
     plural_only: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    # Nominative plural, nouns only (pos == DATASET_NOUN_POS); always NULL for other POS.
     plural: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    @property
+    def noun_plural(self) -> str | None:
+        """`plural` if this entry is a noun, else None. Every reader goes through this, so a
+        stale non-noun row (imported before the fix) can never surface a plural."""
+        return self.plural if self.pos == DATASET_NOUN_POS else None
+
     # Set only for inflected-form entries (the dataset tags them "form-of" and names the base
     # word in senses[].form_of[].word, e.g. "Scheine" -> "Schein"). Lookups never return one of
     # these directly - they resolve it to the base entry - see dictionary_service.

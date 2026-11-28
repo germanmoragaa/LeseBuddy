@@ -150,7 +150,7 @@ def _run_eval(db, user: User, article: Article, provider: TranslationProvider) -
         if entry is not None:
             result.dictionary_found = True
             result.dictionary_gender = entry.gender
-            result.dictionary_plural = entry.plural
+            result.dictionary_plural = entry.noun_plural
             result.dictionary_glosses = entry.glosses
 
         include_sentence = term.category == "idiom"

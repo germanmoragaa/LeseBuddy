@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import UntimedSessionLocal
 from app.models import DictionaryEntry, DictionaryForm, DictionaryTranslation
+from app.models.dictionary_entry import DATASET_NOUN_POS
 
 DEFAULT_SOURCE_URL = "https://kaikki.org/dictionary/downloads/de/de-extract.jsonl.gz"
 SOURCE_NAME = "kaikki-de-extract"
@@ -72,6 +73,9 @@ MAX_SENSE_INDEX_LENGTH = 32
 # entry-level `tags` and each such sense's `tags` contain "form-of", and the sense carries
 # `form_of: [{"word": <base lemma>}]`. Detected from these fields, never by parsing glosses.
 FORM_OF_TAG = "form-of"
+
+# A noun's plural is its ["nominative", "plural"] form (see _extract_plural).
+NOMINATIVE_PLURAL_TAGS = frozenset({"nominative", "plural"})
 
 
 @dataclass
@@ -125,12 +129,22 @@ def _is_plural_only(tags: list[str], forms: list[dict]) -> bool:
     return has_plural_form
 
 
-def _extract_plural(forms: list[dict]) -> str | None:
-    for form in forms:
-        if "plural" in form.get("tags", []):
-            plural = form.get("form")
-            if plural and len(plural) <= MAX_FORM_LENGTH:
-                return plural
+def _extract_plural(pos: str, forms: list[dict]) -> str | None:
+    """A noun's nominative plural ("Häuser"), else None. Nouns only: verbs and adjectives
+    also tag forms "plural" ("wisset!" is ["imperative", "plural"], "schöne" an adjective
+    ending), and those are never a plural to show.
+
+    Every noun in the real dump that has a plural has a ["nominative", "plural"] form (the
+    declension table's first row). A form tagged only ["plural"] (no case) is accepted as a
+    fallback, as the dataset's bare plural marker for a noun."""
+    if pos != DATASET_NOUN_POS:
+        return None
+    nominative = [f for f in forms if NOMINATIVE_PLURAL_TAGS.issubset(f.get("tags") or [])]
+    bare = [f for f in forms if (f.get("tags") or []) == ["plural"]]
+    for form in nominative + bare:
+        plural = form.get("form")
+        if plural and len(plural) <= MAX_FORM_LENGTH:
+            return plural
     return None
 
 
@@ -350,7 +364,7 @@ def import_dictionary_with_stats(
                     "pos": data.get("pos", ""),
                     "gender": _extract_gender(tags),
                     "plural_only": _is_plural_only(tags, forms),
-                    "plural": _extract_plural(forms),
+                    "plural": _extract_plural(data.get("pos", ""), forms),
                     "glosses": glosses,
                     "form_of_lemma": form_of_lemma,
                     "source": SOURCE_NAME,

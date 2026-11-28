@@ -261,7 +261,8 @@ def save_occurrence(
     dictionary_entry = resolve_dictionary_entry(db, selection)
     gender = dictionary_entry.gender if dictionary_entry is not None else None
     plural_only = dictionary_entry.plural_only if dictionary_entry is not None else False
-    plural = dictionary_entry.plural if dictionary_entry is not None else None
+    # Nouns only (DictionaryEntry.noun_plural): a verb's snapshot never gets a plural.
+    plural = dictionary_entry.noun_plural if dictionary_entry is not None else None
     if gender is None and len(selection.tokens) == 1:
         gender = selection.tokens[0].morph.get("Gender")
     grammar_article = derive_article(gender, plural_only)

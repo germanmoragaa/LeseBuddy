@@ -21,6 +21,9 @@ interface VocabularyDetailDrawerProps {
   onClose: () => void
 }
 
+// spaCy UPOS values that can carry a plural (backend review_service.NOUN_POS).
+const NOUN_PARTS_OF_SPEECH = new Set(['NOUN', 'PROPN'])
+
 const dangerButtonClassName =
   'inline-flex min-h-[42px] items-center justify-center gap-2 rounded-sm border border-line bg-white px-4 text-[13px] font-bold text-danger transition hover:-translate-y-px hover:bg-danger/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action disabled:pointer-events-none disabled:opacity-50'
 
@@ -274,7 +277,8 @@ export function VocabularyDetailDrawer({ itemId, onClose }: VocabularyDetailDraw
                 {item.grammar_metadata.gender ? ` · ${item.grammar_metadata.gender}` : ''}
               </small>
               <h2 className="mb-1 mt-1.5 text-[32px] tracking-tight">{item.display_form}</h2>
-              {item.grammar_metadata.plural && (
+              {/* Nouns only, even if an old snapshot of a verb still carries a "plural". */}
+              {NOUN_PARTS_OF_SPEECH.has(item.part_of_speech) && item.grammar_metadata.plural && (
                 <p className="text-[11px] text-muted">Plural: {item.grammar_metadata.plural}</p>
               )}
               <div className="mt-3 flex flex-wrap items-center gap-1.5">

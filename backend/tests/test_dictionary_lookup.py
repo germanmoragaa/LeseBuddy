@@ -3,8 +3,10 @@ from pathlib import Path
 import pytest
 from factories import make_user
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.models import DictionaryEntry
 from app.scripts.import_dictionary import import_dictionary
 from app.services import dictionary_service
 
@@ -340,3 +342,55 @@ class TestFormOfPreference:
 )
 def test_upos_to_dataset_pos(upos: str, expected: tuple[str, ...]) -> None:
     assert dictionary_service.dataset_pos_for(upos) == expected
+
+
+PLURALS_FIXTURE_PATH = str(Path(__file__).parent / "fixtures" / "dictionary" / "plurals.jsonl")
+PLURALS_TEXT = "Ich wüsste es gern. Das Haus ist alt."
+
+
+@pytest.fixture
+def plurals_dictionary(db_session: Session) -> None:
+    import_dictionary(PLURALS_FIXTURE_PATH, "test-version", db=db_session)
+    # A row as the old import left it: the verb's first plural-tagged form as its "plural".
+    db_session.execute(
+        update(DictionaryEntry).where(DictionaryEntry.lemma == "wissen").values(plural="wisset!")
+    )
+    db_session.flush()
+
+
+class TestPluralForNounsOnly:
+    def _lookup(self, client: TestClient, db_session: Session, word: str) -> dict:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        response = client.post("/api/v1/articles", json={"original_text": PLURALS_TEXT})
+        article_id = response.json()["id"]
+        start, end = _token_span(client, article_id, word)
+        response = client.get(
+            f"/api/v1/articles/{article_id}/dictionary", params={"start": start, "end": end}
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    def test_verb_response_has_no_plural_even_with_a_stale_row(
+        self, client: TestClient, db_session: Session, plurals_dictionary: None
+    ) -> None:
+        body = self._lookup(client, db_session, "wüsste")
+
+        assert body["entry"]["pos"] == "verb"
+        assert body["entry"]["plural"] is None
+
+    def test_noun_response_keeps_its_plural(
+        self, client: TestClient, db_session: Session, plurals_dictionary: None
+    ) -> None:
+        body = self._lookup(client, db_session, "Haus")
+
+        assert body["entry"]["pos"] == "noun"
+        assert body["entry"]["plural"] == "Häuser"
+
+    def test_noun_plural_is_none_for_a_stale_verb_row(
+        self, db_session: Session, plurals_dictionary: None
+    ) -> None:
+        verb = dictionary_service.lookup(db_session, "wissen", "verb")
+
+        assert verb is not None
+        assert verb.plural == "wisset!"
+        assert verb.noun_plural is None

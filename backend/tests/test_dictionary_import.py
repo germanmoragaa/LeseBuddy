@@ -1,14 +1,107 @@
 from pathlib import Path
 
 import pytest
+from factories import make_user
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 import app.scripts.import_dictionary as import_dictionary_module
-from app.models import DictionaryEntry, DictionaryForm, DictionaryTranslation
+from app.models import DictionaryEntry, DictionaryForm, DictionaryTranslation, VocabularyItem
+from app.scripts.clear_non_noun_plurals import clear_non_noun_plurals
 from app.scripts.import_dictionary import import_dictionary
 
 FIXTURE_PATH = str(Path(__file__).parent / "fixtures" / "dictionary" / "sample.jsonl")
+# Shaped like the real dump's records: a verb whose first "plural" form is an imperative,
+# an adjective with plural endings, and a noun listing its dative plural first.
+PLURALS_FIXTURE_PATH = str(Path(__file__).parent / "fixtures" / "dictionary" / "plurals.jsonl")
+
+
+def _entry(db_session: Session, lemma: str) -> DictionaryEntry:
+    return db_session.scalars(select(DictionaryEntry).where(DictionaryEntry.lemma == lemma)).one()
+
+
+class TestPluralExtraction:
+    def test_verb_with_an_imperative_plural_form_gets_no_plural(self, db_session: Session) -> None:
+        import_dictionary(PLURALS_FIXTURE_PATH, "test-version", db=db_session)
+
+        assert _entry(db_session, "wissen").plural is None
+
+    def test_adjective_plural_endings_are_not_a_plural(self, db_session: Session) -> None:
+        import_dictionary(PLURALS_FIXTURE_PATH, "test-version", db=db_session)
+
+        assert _entry(db_session, "schön").plural is None
+
+    def test_noun_gets_its_nominative_plural_not_the_first_plural_form(
+        self, db_session: Session
+    ) -> None:
+        import_dictionary(PLURALS_FIXTURE_PATH, "test-version", db=db_session)
+
+        assert _entry(db_session, "Haus").plural == "Häuser"
+
+    def test_verb_forms_are_still_imported_for_surface_lookups(self, db_session: Session) -> None:
+        import_dictionary(PLURALS_FIXTURE_PATH, "test-version", db=db_session)
+
+        forms = db_session.scalars(
+            select(DictionaryForm.form).where(
+                DictionaryForm.dictionary_entry_id == _entry(db_session, "wissen").id
+            )
+        ).all()
+        assert "wisset!" in forms
+        assert "wüsste" in forms
+
+
+class TestClearNonNounPlurals:
+    """app/scripts/clear_non_noun_plurals.py, for rows imported before the fix."""
+
+    def _import_with_stale_plurals(self, db_session: Session) -> None:
+        import_dictionary(PLURALS_FIXTURE_PATH, "test-version", db=db_session)
+        # What the old import stored: the first plural-tagged form, whatever the POS.
+        _entry(db_session, "wissen").plural = "wisset!"
+        _entry(db_session, "schön").plural = "schöne"
+        db_session.flush()
+
+    def test_clears_non_noun_entries_and_keeps_nouns(self, db_session: Session) -> None:
+        self._import_with_stale_plurals(db_session)
+
+        entries, _ = clear_non_noun_plurals(db=db_session, batch_size=1)
+
+        assert entries == 2
+        db_session.expire_all()
+        assert _entry(db_session, "wissen").plural is None
+        assert _entry(db_session, "schön").plural is None
+        assert _entry(db_session, "Haus").plural == "Häuser"
+
+    def test_clears_vocabulary_snapshots_of_non_nouns_only(self, db_session: Session) -> None:
+        user = make_user(db_session, email="alex@example.com", username="alex_morgan")
+        verb = VocabularyItem(
+            user_id=user.id,
+            lemma="wissen",
+            display_form="wüsste",
+            part_of_speech="VERB",
+            grammar_metadata={"plural": "wisset!", "plural_only": True, "note": "kept"},
+        )
+        noun = VocabularyItem(
+            user_id=user.id,
+            lemma="Haus",
+            display_form="Haus",
+            part_of_speech="NOUN",
+            grammar_metadata={"gender": "Neut", "article": "das", "plural": "Häuser"},
+        )
+        db_session.add_all([verb, noun])
+        db_session.flush()
+
+        _, items = clear_non_noun_plurals(db=db_session)
+
+        assert items == 1
+        db_session.expire_all()
+        assert verb.grammar_metadata == {"note": "kept"}
+        assert noun.grammar_metadata == {"gender": "Neut", "article": "das", "plural": "Häuser"}
+
+    def test_second_run_changes_nothing(self, db_session: Session) -> None:
+        self._import_with_stale_plurals(db_session)
+        clear_non_noun_plurals(db=db_session)
+
+        assert clear_non_noun_plurals(db=db_session) == (0, 0)
 
 
 class TestImportDictionary:

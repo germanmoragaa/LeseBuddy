@@ -477,6 +477,32 @@ describe('Reader', () => {
       expect(await screen.findByRole('heading', { name: 'die Nacht' })).toBeInTheDocument()
     })
 
+    it('never shows a Plural line for a verb, even if the response carries one', async () => {
+      // A verb's "plural" from an old import is an inflected form, e.g. wissen -> "wisset!".
+      vi.stubGlobal(
+        'fetch',
+        mockFetch({
+          dictionaryEntry: {
+            pos: 'verb',
+            gender: null,
+            plural_only: false,
+            plural: 'wisset!',
+            article: null,
+            glosses: ['Kenntnis von etwas haben'],
+            source_label: 'dictionary',
+          },
+        }),
+      )
+      renderReader()
+      await screen.findByText('Nacht', { exact: false })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Nacht' }))
+
+      expect(await screen.findByText('Kenntnis von etwas haben')).toBeInTheDocument()
+      expect(screen.queryByText('Plural:')).not.toBeInTheDocument()
+      expect(screen.queryByText('wisset!')).not.toBeInTheDocument()
+    })
+
     it('shows the dictionary gender outright on disagreement, never the conflicting detected value', async () => {
       // The token's own detected morph gender is 'Fem' (see the Nacht token above) — the
       // dictionary here says 'Masc' instead. Per spec the dictionary wins outright: only

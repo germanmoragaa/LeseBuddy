@@ -1,14 +1,17 @@
 import unicodedata
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
-from factories import make_song, make_user
+import pytest
+from factories import make_article, make_song, make_user
 from fastapi.testclient import TestClient
-from sqlalchemy import event, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from app.models import User
+from app.models import Article, ArticleVocabulary, Song, User, VocabularyItem
 
 VALID_PASSWORD = "correct horse battery staple"
 
@@ -111,7 +114,7 @@ class TestListArticles:
         response = client.get("/api/v1/articles")
 
         body = response.json()
-        assert set(body.keys()) == {"items", "total", "page", "page_size"}
+        assert set(body.keys()) == {"items", "total", "page", "page_size", "counts"}
         assert set(body["items"][0].keys()) == {
             "id",
             "kind",
@@ -125,6 +128,7 @@ class TestListArticles:
             "last_opened_at",
             "progress_percent",
             "song",
+            "saved_words_count",
         }
 
     def test_does_not_list_other_users_articles(
@@ -138,7 +142,13 @@ class TestListArticles:
         response = client.get("/api/v1/articles")
 
         assert response.status_code == 200
-        assert response.json() == {"items": [], "total": 0, "page": 1, "page_size": 20}
+        assert response.json() == {
+            "items": [],
+            "total": 0,
+            "page": 1,
+            "page_size": 20,
+            "counts": {"song": 0, "text": 0},
+        }
 
     def test_orders_most_recently_created_first(
         self, client: TestClient, db_session: Session
@@ -172,6 +182,8 @@ class TestListArticles:
 
         assert item["word_count"] == 4
         assert item["excerpt"] == "Ein kurzer Text hier."
+        # No reading-time estimate: word_count / wpm is meaningless for song lyrics.
+        assert not any("reading" in key or "minutes" in key for key in item)
 
     def test_paginates_results(self, client: TestClient, db_session: Session) -> None:
         _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
@@ -598,3 +610,229 @@ class TestSongMetadataInResponses:
         assert len(with_six_songs) == len(with_one_song)
         song_selects = [s for s in with_six_songs if "FROM songs" in s or "JOIN songs" in s]
         assert len(song_selects) == 1
+
+
+# --- Library: search, filters, sorts, saved-word counts, bulk delete -------------------------
+# Song metadata and texts below are invented (ADR 0006).
+
+
+def _library(db_session: Session, user: User) -> dict[str, Article]:
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    articles = {
+        "nachtlicht": make_song(
+            db_session, user, title="Nachtlicht", primary_artist="Die Erfundenen", genius_song_id=1
+        ),
+        "zebra": make_song(
+            db_session,
+            user,
+            title="Zebrastreifen",
+            primary_artist="Anna Ausgedacht",
+            genius_song_id=2,
+        ),
+        "regen": make_song(
+            db_session,
+            user,
+            title="Abendregen",
+            primary_artist="Kapelle Ohnenamen",
+            genius_song_id=3,
+        ),
+        "text": make_article(db_session, user, title="Mein Garten", original_text="Ein Text."),
+    }
+    # Distinct, known timestamps: added order nachtlicht < zebra < regen < text.
+    for offset, article in enumerate(articles.values()):
+        article.created_at = base + timedelta(days=offset)
+    articles["nachtlicht"].last_opened_at = base + timedelta(days=30)
+    db_session.flush()
+    return articles
+
+
+def _titles(client: TestClient, **params: str) -> list[str]:
+    response = client.get("/api/v1/articles", params=params)
+    assert response.status_code == 200
+    return [item["title"] for item in response.json()["items"]]
+
+
+def _save_words(db_session: Session, article: Article, lemmas: list[str]) -> None:
+    for index, lemma in enumerate(lemmas):
+        item = db_session.scalar(
+            select(VocabularyItem).where(
+                VocabularyItem.user_id == article.user_id, VocabularyItem.lemma == lemma
+            )
+        )
+        if item is None:
+            item = VocabularyItem(
+                user_id=article.user_id, lemma=lemma, display_form=lemma, part_of_speech="NOUN"
+            )
+            db_session.add(item)
+            db_session.flush()
+        db_session.add(
+            ArticleVocabulary(
+                article_id=article.id,
+                vocabulary_item_id=item.id,
+                start_offset=index,
+                end_offset=index + 1,
+                context_sentence="-",
+            )
+        )
+    db_session.flush()
+
+
+ALL_ADDED_ORDER = ["Mein Garten", "Abendregen", "Zebrastreifen", "Nachtlicht"]
+
+
+class TestLibraryListing:
+    @pytest.mark.parametrize(
+        ("q", "expected"),
+        [
+            ("nacht", ["Nachtlicht"]),  # song title, case-insensitive
+            ("ERFUNDEN", ["Nachtlicht"]),  # primary artist
+            ("garten", ["Mein Garten"]),  # text title
+            ("ausgedacht", ["Zebrastreifen"]),
+            ("%", []),  # LIKE wildcards are literal
+            ("   ", ALL_ADDED_ORDER),  # blank means no search
+        ],
+    )
+    def test_q_searches_title_song_title_and_artist(
+        self, client: TestClient, db_session: Session, q: str, expected: list[str]
+    ) -> None:
+        user = _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        _library(db_session, user)
+
+        assert _titles(client, q=q, sort="added") == expected
+
+    def test_kind_filter_and_counts(self, client: TestClient, db_session: Session) -> None:
+        user = _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        _library(db_session, user)
+
+        songs = client.get("/api/v1/articles", params={"kind": "song"}).json()
+        texts = client.get("/api/v1/articles", params={"kind": "text"}).json()
+        everything = client.get("/api/v1/articles", params={"kind": "all"}).json()
+
+        assert {item["kind"] for item in songs["items"]} == {"song"}
+        assert (songs["total"], texts["total"], everything["total"]) == (3, 1, 4)
+        assert [item["title"] for item in texts["items"]] == ["Mein Garten"]
+        # counts always describe the whole library, whatever the filter.
+        assert songs["counts"] == texts["counts"] == {"song": 3, "text": 1}
+        searched = client.get("/api/v1/articles", params={"q": "zebra", "kind": "song"}).json()
+        assert searched["total"] == 1
+
+    def test_rejects_an_unknown_kind_or_sort(self, client: TestClient, db_session: Session) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+
+        assert client.get("/api/v1/articles", params={"kind": "video"}).status_code == 422
+        assert client.get("/api/v1/articles", params={"sort": "plays"}).status_code == 422
+
+    @pytest.mark.parametrize(
+        ("sort", "expected"),
+        [
+            ("recent", ["Nachtlicht", "Mein Garten", "Abendregen", "Zebrastreifen"]),
+            ("added", ALL_ADDED_ORDER),
+            ("created", ALL_ADDED_ORDER),
+            ("title", ["Abendregen", "Mein Garten", "Nachtlicht", "Zebrastreifen"]),
+            # By artist; the text has none and comes last.
+            ("artist", ["Zebrastreifen", "Nachtlicht", "Abendregen", "Mein Garten"]),
+        ],
+    )
+    def test_sorts(
+        self, client: TestClient, db_session: Session, sort: str, expected: list[str]
+    ) -> None:
+        user = _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        _library(db_session, user)
+
+        assert _titles(client, sort=sort) == expected
+
+    def test_saved_words_count_counts_distinct_words_in_one_query(
+        self, client: TestClient, db_session: Session, test_engine: Engine
+    ) -> None:
+        user = _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        articles = _library(db_session, user)
+        # "Licht" twice in the same song still counts as one word.
+        _save_words(db_session, articles["nachtlicht"], ["Licht", "Nacht", "Licht"])
+        _save_words(db_session, articles["text"], ["Garten"])
+        db_session.expire_all()
+
+        with _count_queries(test_engine) as statements:
+            items = client.get("/api/v1/articles", params={"sort": "added"}).json()["items"]
+
+        counts = {item["title"]: item["saved_words_count"] for item in items}
+        assert counts == {"Nachtlicht": 2, "Zebrastreifen": 0, "Abendregen": 0, "Mein Garten": 1}
+        # One correlated subquery inside the list query, not one query per article.
+        assert len([s for s in statements if "article_vocabulary" in s]) == 1
+
+    def test_single_article_responses_do_not_compute_the_count(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        user = _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article = make_article(db_session, user)
+
+        assert client.get(f"/api/v1/articles/{article.id}").json()["saved_words_count"] is None
+
+
+class TestBulkDelete:
+    def test_deletes_own_articles_only_and_keeps_vocabulary(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        other = make_user(db_session, email="bailey@example.com", username="bailey_jones")
+        foreign = make_article(db_session, other, title="Fremder Text")
+        user = _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        articles = _library(db_session, user)
+        _save_words(db_session, articles["nachtlicht"], ["Licht"])
+        doomed = [articles["nachtlicht"].id, articles["text"].id]
+
+        response = client.post(
+            "/api/v1/articles/bulk-delete",
+            json={"ids": [str(i) for i in [*doomed, foreign.id, uuid.uuid4()]]},
+        )
+
+        assert response.status_code == 200
+        # Only the caller's own two count; foreign and unknown ids are silently ignored.
+        assert response.json() == {"deleted": 2}
+        db_session.expire_all()
+        remaining = set(db_session.scalars(select(Article.title)).all())
+        assert remaining == {"Zebrastreifen", "Abendregen", "Fremder Text"}
+        assert db_session.scalar(select(func.count()).select_from(Song)) == 2
+        assert db_session.scalar(select(func.count()).select_from(ArticleVocabulary)) == 0
+        # The saved word itself survives its article.
+        assert db_session.scalar(select(VocabularyItem.lemma)) == "Licht"
+
+    def test_only_foreign_ids_deletes_nothing(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        other = make_user(db_session, email="bailey@example.com", username="bailey_jones")
+        foreign = make_article(db_session, other)
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+
+        response = client.post("/api/v1/articles/bulk-delete", json={"ids": [str(foreign.id)]})
+
+        assert response.json() == {"deleted": 0}
+        db_session.expire_all()
+        assert db_session.get(Article, foreign.id) is not None
+
+    @pytest.mark.parametrize("body", [{"ids": []}, {"ids": ["not-a-uuid"]}, {}])
+    def test_rejects_invalid_payloads(
+        self, client: TestClient, db_session: Session, body: dict
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+
+        assert client.post("/api/v1/articles/bulk-delete", json=body).status_code == 422
+
+    def test_requires_login(self, client: TestClient) -> None:
+        response = client.post("/api/v1/articles/bulk-delete", json={"ids": [str(uuid.uuid4())]})
+
+        assert response.status_code == 401
+
+    def test_requires_a_verified_email(self, client: TestClient, db_session: Session) -> None:
+        make_user(
+            db_session,
+            email="new@example.com",
+            username="new_user",
+            password="correct horse battery staple",
+        )
+        client.post(
+            "/api/v1/auth/login",
+            json={"identifier": "new_user", "password": "correct horse battery staple"},
+        )
+
+        response = client.post("/api/v1/articles/bulk-delete", json={"ids": [str(uuid.uuid4())]})
+
+        assert response.status_code == 403

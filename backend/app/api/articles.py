@@ -9,7 +9,10 @@ from app.core.db import get_db
 from app.models import Article, User
 from app.schemas.analysis import ArticleAnalysisResult
 from app.schemas.article import (
+    ArticleBulkDeleteRequest,
+    ArticleBulkDeleteResponse,
     ArticleCreate,
+    ArticleKindCounts,
     ArticleListItem,
     ArticleListResponse,
     ArticlePositionUpdate,
@@ -26,7 +29,10 @@ from app.schemas.translation import TranslateRequest, TranslateResponse
 from app.schemas.vocabulary import VocabularyOccurrenceSummary
 from app.services.analysis_service import get_or_create_analysis
 from app.services.article_service import (
+    ArticleKindFilter,
     ArticleSort,
+    bulk_delete_articles,
+    count_articles_by_kind,
     count_articles_for_user,
     create_article,
     delete_article,
@@ -68,7 +74,9 @@ def _excerpt(text: str, kind: str = "text") -> str | None:
     return collapsed[:EXCERPT_MAX_LENGTH].rstrip() + "…"
 
 
-def _to_list_item(article: Article, progress_percent: float | None) -> ArticleListItem:
+def _to_list_item(
+    article: Article, progress_percent: float | None, saved_words_count: int | None = None
+) -> ArticleListItem:
     return ArticleListItem(
         id=article.id,
         kind=article.kind,
@@ -82,6 +90,7 @@ def _to_list_item(article: Article, progress_percent: float | None) -> ArticleLi
         last_opened_at=article.last_opened_at,
         progress_percent=progress_percent,
         song=SongMetadataRead.model_validate(article.song) if article.song is not None else None,
+        saved_words_count=saved_words_count,
     )
 
 
@@ -113,17 +122,34 @@ def list_articles(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     sort: ArticleSort = Query(default="created"),
+    q: str | None = Query(default=None, max_length=200),
+    kind: ArticleKindFilter = Query(default="all"),
     user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db),
 ) -> ArticleListResponse:
-    rows = list_articles_for_user(db, user, page=page, page_size=page_size, sort=sort)
-    total = count_articles_for_user(db, user)
+    """`q` searches the title, song title and primary artist (case-insensitive); `kind`
+    filters songs/texts. `total` matches the filters; `counts` is the whole library."""
+    rows = list_articles_for_user(
+        db, user, page=page, page_size=page_size, sort=sort, q=q, kind=kind
+    )
     return ArticleListResponse(
-        items=[_to_list_item(article, progress_percent) for article, progress_percent in rows],
-        total=total,
+        items=[_to_list_item(*row) for row in rows],
+        total=count_articles_for_user(db, user, q=q, kind=kind),
         page=page,
         page_size=page_size,
+        counts=ArticleKindCounts(**count_articles_by_kind(db, user)),
     )
+
+
+@router.post("/bulk-delete", response_model=ArticleBulkDeleteResponse)
+def bulk_delete(
+    data: ArticleBulkDeleteRequest,
+    user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+) -> ArticleBulkDeleteResponse:
+    """Deletes the caller's own articles among `ids` in one transaction. Unknown or other
+    users' ids are ignored - never an error - so the response can't reveal they exist."""
+    return ArticleBulkDeleteResponse(deleted=bulk_delete_articles(db, user, data.ids))
 
 
 @router.get("/{article_id}", response_model=ArticleRead)

@@ -1,6 +1,6 @@
 import re
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, select, union
 from sqlalchemy.orm import Session
 
 from app.models import DictionaryEntry, DictionaryForm, DictionaryTranslation
@@ -113,6 +113,22 @@ def lookup_phrase(db: Session, phrase_text: str) -> DictionaryEntry | None:
     return db.scalar(_lemma_entries(phrase_text))
 
 
+def known_words(db: Session, words: set[str]) -> set[str]:
+    """The subset of `words` (lower-cased) that exists as a dictionary lemma or inflected form,
+    case-insensitively - one query for a whole text's contraction candidates (see
+    app/services/nlp/contractions.py). Uses the lower() functional indexes on both tables."""
+    lowered = {word.lower() for word in words}
+    if not lowered:
+        return set()
+    lemmas = select(func.lower(DictionaryEntry.lemma)).where(
+        func.lower(DictionaryEntry.lemma).in_(lowered)
+    )
+    forms = select(func.lower(DictionaryForm.form)).where(
+        func.lower(DictionaryForm.form).in_(lowered)
+    )
+    return set(db.scalars(union(lemmas, forms)).all())
+
+
 def resolve_dictionary_entry(db: Session, selection: ResolvedSelection) -> DictionaryEntry | None:
     """Routes a resolved selection to the right lookup strategy: phrase text for multi-word
     selections, the combined lemma for separable verbs, otherwise lemma+pos with the
@@ -125,7 +141,9 @@ def resolve_dictionary_entry(db: Session, selection: ResolvedSelection) -> Dicti
     entry = lookup(db, selection.lemma, selection.pos)
     if entry is not None:
         return entry
-    return lookup_by_surface_form(db, selection.surface_text, selection.pos)
+    # A contraction's expanded form ("rauskommen" for "rauskomm'n") is what the forms index
+    # can match; the original surface never would.
+    return lookup_by_surface_form(db, selection.lookup_surface, selection.pos)
 
 
 def _sense_sort_key(sense_index: str | None) -> tuple[int, str]:

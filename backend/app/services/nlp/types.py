@@ -20,6 +20,10 @@ class Token(BaseModel):
     # token (e.g. {"Gender": "Fem", "Case": "Nom", "Number": "Sing"}). A guess, not a verified
     # dictionary fact — callers must present it as "detected", never as ground truth.
     morph: dict[str, str]
+    # The expanded form spaCy actually analysed when this token is an apostrophe contraction
+    # ("rauskommen" for "rauskomm'n", "es" for the "'s" of "geht's"); None when unchanged.
+    # `text` is always the original surface form. See app/services/nlp/contractions.py.
+    normalized: str | None = None
 
 
 class Sentence(BaseModel):

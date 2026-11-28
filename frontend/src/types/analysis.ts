@@ -13,6 +13,10 @@ export interface Token {
   // Statistically detected morphology (e.g. {"Gender": "Fem", "Number": "Sing"}) — a guess,
   // never a verified dictionary fact. Always render it labeled as "detected".
   morph: Record<string, string>
+  // Expanded form spaCy analysed when this token is an apostrophe contraction ("rauskommen"
+  // for "rauskomm'n"); null when unchanged. `text` is always the original surface. Optional
+  // only because analyses stored before version 2 lack it.
+  normalized?: string | null
 }
 
 export interface Sentence {

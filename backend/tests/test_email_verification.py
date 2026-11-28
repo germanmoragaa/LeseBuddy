@@ -239,7 +239,13 @@ class TestArticlesRequireVerification:
         response = client.get("/api/v1/articles")
 
         assert response.status_code == 200
-        assert response.json() == {"items": [], "total": 0, "page": 1, "page_size": 20}
+        assert response.json() == {
+            "items": [],
+            "total": 0,
+            "page": 1,
+            "page_size": 20,
+            "counts": {"song": 0, "text": 0},
+        }
 
 
 class TestEmailUniquenessIsDbEnforced:

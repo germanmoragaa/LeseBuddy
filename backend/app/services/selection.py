@@ -50,6 +50,14 @@ class ResolvedSelection:
         return self.separable_verb is not None
 
     @property
+    def lookup_surface(self) -> str:
+        """The surface form for dictionary lookups: a single contracted token's expanded form
+        ("rauskommen"), otherwise the selected text itself."""
+        if len(self.tokens) == 1 and self.tokens[0].normalized is not None:
+            return self.tokens[0].normalized
+        return self.surface_text
+
+    @property
     def is_phrase(self) -> bool:
         return len(self.tokens) > 1
 

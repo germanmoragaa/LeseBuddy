@@ -4,13 +4,15 @@ from sqlalchemy.orm import Session
 
 from app.models import Article, ArticleAnalysis
 from app.schemas.analysis import ArticleAnalysisResult
+from app.services.dictionary_service import known_words
 from app.services.nlp.analyze import analyze_text
 from app.services.nlp.types import AnalysisResult
 
 # Bump by hand whenever the NLP pipeline logic or model changes — existing rows for the old
 # version are left alone (history, not silently overwritten) and a fresh row is computed and
 # stored under the new version the next time that article's analysis is requested.
-CURRENT_ANALYSIS_VERSION = 1
+# 2: apostrophe contractions are expanded before analysis (tokens gain `normalized`).
+CURRENT_ANALYSIS_VERSION = 2
 
 
 def _to_result(row: ArticleAnalysis) -> ArticleAnalysisResult:
@@ -33,7 +35,8 @@ def get_or_create_analysis(db: Session, article: Article) -> ArticleAnalysisResu
         return _to_result(existing)
 
     # Compute off-DB (CPU-bound, no open transaction) before attempting the insert.
-    analysis = analyze_text(article.original_text)
+    # The one dictionary query (contraction candidates) runs before the CPU-bound part.
+    analysis = analyze_text(article.original_text, known_words=lambda words: known_words(db, words))
 
     row = ArticleAnalysis(
         article_id=article.id,

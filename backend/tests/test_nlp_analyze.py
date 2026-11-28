@@ -48,19 +48,34 @@ class TestOffsetInvariant:
 
 class TestLemmaAndPos:
     @staticmethod
-    def _eval_cases() -> list[tuple[str, str, str, str]]:
+    def _eval_cases() -> list[tuple[str, frozenset[str], str, str, str]]:
+        # Contraction lines list the words the dictionary would confirm ("dictionary_words"),
+        # so the evaluation stays independent of the imported dictionary.
         data = json.loads((FIXTURES_DIR / "nlp_eval.json").read_text(encoding="utf-8"))
         return [
-            (entry["sentence"], check["token_text"], check["expected_lemma"], check["expected_pos"])
+            (
+                entry["sentence"],
+                frozenset(entry.get("dictionary_words", [])),
+                check["token_text"],
+                check["expected_lemma"],
+                check["expected_pos"],
+            )
             for entry in data
             for check in entry["checks"]
         ]
 
-    @pytest.mark.parametrize("sentence,token_text,expected_lemma,expected_pos", _eval_cases())
+    @pytest.mark.parametrize(
+        "sentence,dictionary_words,token_text,expected_lemma,expected_pos", _eval_cases()
+    )
     def test_matches_manually_reviewed_expectation(
-        self, sentence: str, token_text: str, expected_lemma: str, expected_pos: str
+        self,
+        sentence: str,
+        dictionary_words: frozenset[str],
+        token_text: str,
+        expected_lemma: str,
+        expected_pos: str,
     ) -> None:
-        result = analyze_text(sentence)
+        result = analyze_text(sentence, lambda words: words & dictionary_words)
 
         matching = [token for token in result.tokens if token.text == token_text]
         assert matching, f"no token with text {token_text!r} in {sentence!r}"

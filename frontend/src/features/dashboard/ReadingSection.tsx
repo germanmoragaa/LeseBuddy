@@ -11,12 +11,6 @@ import type { ArticleListItem } from '../../types/article'
 import { artistAndYear } from '../songs/songFormat'
 import { useRecentArticles } from './useRecentArticles'
 
-const WORDS_PER_MINUTE = 200
-
-function estimatedReadMinutes(wordCount: number) {
-  return Math.max(1, Math.ceil(wordCount / WORDS_PER_MINUTE))
-}
-
 function activitySummary(article: ArticleListItem) {
   return article.last_opened_at
     ? `Opened ${formatRelativeTime(article.last_opened_at)}`
@@ -81,7 +75,6 @@ export function ReadingSection() {
           <SongCover song={featured.song} size="featured" />
           <div className="self-center">
             <div className="flex flex-wrap gap-1.5">
-              <Badge tone="plain">{estimatedReadMinutes(featured.word_count)} min read</Badge>
               <Badge tone="mint">{activitySummary(featured)}</Badge>
             </div>
             <h3 className="mt-3 max-w-[460px] text-[clamp(19px,2vw,25px)] leading-tight tracking-tight">

@@ -46,3 +46,27 @@ the computed combined lemma (`particle.lemma_.lower() + verb.lemma_.lower()`) co
 `"aufmach"`, not the correct infinitive `"aufmachen"`. The particle-attachment detection and
 the lemma-quality problem are two independent failure modes that happen to show up in the
 same sentence here.
+
+## Apostrophe contractions: what the normalizer can't fix
+
+Since analysis version 2, words with an apostrophe are expanded before spaCy runs
+(`app/services/nlp/contractions.py`; the invented lines in `nlp_eval.json` now pass). Before that,
+`"rauskomm'n"`, `"mei'm"` and `"spiel'n"` came back as `PROPN` with the contraction as their
+"lemma", and `"hab'"`/`"zähl'"` were split into a verb plus a stray `'` punctuation token. What
+remains:
+
+- **Uncontracted colloquial forms are untouched.** `"Mit mei'm Herz lauf ich los."` fixes
+  `mei'm`, but `lauf` (no apostrophe) stays unlemmatized, so the separable verb comes out as
+  `"loslauf"`. Only words containing an apostrophe are ever normalized.
+- **The first dictionary-confirmed candidate wins, not the best reading.** `X'` tries `Xe` before
+  `X`, so an imperative `"geh'"` becomes `"gehe"`, not `"geh"`. The lemma (`gehen`) is the same,
+  so this rarely matters to a learner, but the detected morphology can be off.
+- **`'n` always means `ein`.** In speech it can also stand for `den`/`einen` (`"hab 'n Plan"`).
+  The override can't tell them apart.
+- **Words missing from the dictionary stay contracted.** A slang verb with no Wiktionary entry
+  or form keeps its original spelling, and spaCy guesses as before (usually `PROPN`). That's a
+  deliberate choice: an unconfirmed expansion would be a guess presented as a fact.
+- **The capitalized-verb lemma repair only covers expanded tokens.** `"Ruf' mich an"` and
+  `"Komm' ..."` get a proper lemma (`rufen`, `kommen`) from a lower-cased second pass. The
+  apostrophe-free `"Mach dich auf"` case above is deliberately left as it was, so texts without
+  contractions analyse exactly as before.

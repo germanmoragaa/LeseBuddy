@@ -280,6 +280,15 @@ export function WordDetailPanel({
               <>
                 <p className="text-muted">
                   Lemma: <span className="text-ink">{separableVerb?.lemma ?? activeToken.lemma}</span>
+                  {activeToken.normalized && (
+                    <span data-testid="contracted-form" className="ml-2 text-[11px]">
+                      · Contracted form of{' '}
+                      <span className="text-ink">{activeToken.normalized}</span>{' '}
+                      <span className="text-[10px] uppercase tracking-wide text-muted">
+                        (Detected)
+                      </span>
+                    </span>
+                  )}
                 </p>
                 <p className="mt-1 text-muted">
                   {separableVerb ? 'Verb (separable)' : posLabel(activeToken.pos)}

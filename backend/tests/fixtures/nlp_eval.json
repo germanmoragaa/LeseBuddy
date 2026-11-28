@@ -54,5 +54,80 @@
       {"token_text": "glückliche", "expected_lemma": "glücklich", "expected_pos": "ADJ"},
       {"token_text": "lacht", "expected_lemma": "lachen", "expected_pos": "VERB"}
     ]
+  },
+  {
+    "sentence": "Wenn wir heute rauskomm'n, wird es hell.",
+    "dictionary_words": ["rauskommen"],
+    "checks": [
+      {"token_text": "rauskomm'n", "expected_lemma": "rauskommen", "expected_pos": "VERB"}
+    ]
+  },
+  {
+    "sentence": "Mit mei'm Herz lauf ich los.",
+    "dictionary_words": [],
+    "checks": [
+      {"token_text": "mei'm", "expected_lemma": "mein", "expected_pos": "DET"}
+    ]
+  },
+  {
+    "sentence": "Mit dei'm Lachen wird es hell.",
+    "dictionary_words": [],
+    "checks": [
+      {"token_text": "dei'm", "expected_lemma": "dein", "expected_pos": "DET"}
+    ]
+  },
+  {
+    "sentence": "Ich zähl' die Sterne bis zum Morgen.",
+    "dictionary_words": ["zähle", "zähl"],
+    "checks": [
+      {"token_text": "zähl'", "expected_lemma": "zählen", "expected_pos": "VERB"}
+    ]
+  },
+  {
+    "sentence": "Wir spiel'n bis in die Nacht.",
+    "dictionary_words": ["spielen"],
+    "checks": [
+      {"token_text": "spiel'n", "expected_lemma": "spielen", "expected_pos": "VERB"}
+    ]
+  },
+  {
+    "sentence": "Ich hab' dich nicht vergessen.",
+    "dictionary_words": ["habe", "hab"],
+    "checks": [
+      {"token_text": "hab'", "expected_lemma": "haben", "expected_pos": "AUX"}
+    ]
+  },
+  {
+    "sentence": "Manchma' bin ich nich' müde.",
+    "dictionary_words": [],
+    "checks": [
+      {"token_text": "Manchma'", "expected_lemma": "manchmal", "expected_pos": "ADV"},
+      {"token_text": "nich'", "expected_lemma": "nicht", "expected_pos": "PART"}
+    ]
+  },
+  {
+    "sentence": "Dann geht's los mit 'ne Melodie.",
+    "dictionary_words": [],
+    "checks": [
+      {"token_text": "geht", "expected_lemma": "gehen", "expected_pos": "VERB"},
+      {"token_text": "'s", "expected_lemma": "es", "expected_pos": "PRON"},
+      {"token_text": "'ne", "expected_lemma": "ein", "expected_pos": "DET"}
+    ]
+  },
+  {
+    "sentence": "Komm' ma' her zu mir.",
+    "dictionary_words": ["komme", "komm"],
+    "checks": [
+      {"token_text": "Komm'", "expected_lemma": "kommen", "expected_pos": "VERB"},
+      {"token_text": "ma'", "expected_lemma": "mal", "expected_pos": "ADV"}
+    ]
+  },
+  {
+    "sentence": "Wir geh'n nach Haus'.",
+    "dictionary_words": ["gehen", "hause", "haus"],
+    "checks": [
+      {"token_text": "geh'n", "expected_lemma": "gehen", "expected_pos": "VERB"},
+      {"token_text": "Haus'", "expected_lemma": "Haus", "expected_pos": "NOUN"}
+    ]
   }
 ]

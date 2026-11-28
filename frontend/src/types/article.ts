@@ -32,6 +32,8 @@ export interface ArticleListItem {
   progress_percent: number | null
   // Null unless kind === 'song'.
   song: SongMetadata | null
+  // Distinct words saved from this article — set by the list endpoint only.
+  saved_words_count?: number | null
 }
 
 export interface Article extends ArticleListItem {
@@ -50,9 +52,17 @@ export interface ArticleUpdatePayload {
   title: string
 }
 
+export interface ArticleKindCounts {
+  song: number
+  text: number
+}
+
 export interface ArticleListResponse {
   items: ArticleListItem[]
+  // Matching the q/kind filters.
   total: number
   page: number
   page_size: number
+  // The whole library per kind, ignoring filters. Optional for older mocks.
+  counts?: ArticleKindCounts
 }

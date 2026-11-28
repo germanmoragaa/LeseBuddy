@@ -47,6 +47,9 @@ class ArticleListItem(BaseModel):
     progress_percent: float | None
     # Null unless kind == "song".
     song: SongMetadataRead | None
+    # Distinct vocabulary items saved from this article. Computed by the list endpoint only;
+    # None on single-article responses, which don't compute it.
+    saved_words_count: int | None = None
 
 
 class ArticleRead(ArticleListItem):
@@ -54,11 +57,30 @@ class ArticleRead(ArticleListItem):
     reading_position: int | None
 
 
+class ArticleKindCounts(BaseModel):
+    song: int
+    text: int
+
+
 class ArticleListResponse(BaseModel):
     items: list[ArticleListItem]
+    # Matching the current q/kind filters.
     total: int
     page: int
     page_size: int
+    # The user's whole library per kind, ignoring q/kind (for "12 songs · 3 texts").
+    counts: ArticleKindCounts
+
+
+BULK_DELETE_MAX_IDS = 200
+
+
+class ArticleBulkDeleteRequest(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=BULK_DELETE_MAX_IDS)
+
+
+class ArticleBulkDeleteResponse(BaseModel):
+    deleted: int
 
 
 class ArticleUpdate(BaseModel):

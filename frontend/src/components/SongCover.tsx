@@ -10,7 +10,7 @@ export interface CoverSong {
   cover_thumbnail_url?: string | null
 }
 
-export type SongCoverSize = 'featured' | 'header' | 'list' | 'card'
+export type SongCoverSize = 'featured' | 'grid' | 'header' | 'list' | 'card'
 
 const SIZES: Record<
   SongCoverSize,
@@ -28,6 +28,15 @@ const SIZES: Record<
     initials: 'text-[44px]',
     icon: 22,
     preferThumbnail: false,
+  },
+  // Library grid cards: fills its column. The 300px thumbnail keeps a page of 20+ covers
+  // light; the full art is reserved for the single large covers.
+  grid: {
+    px: 300,
+    box: 'aspect-square w-full rounded-md',
+    initials: 'text-[40px]',
+    icon: 20,
+    preferThumbnail: true,
   },
   header: {
     px: 88,
@@ -85,6 +94,22 @@ function TextTile({ size }: { size: SongCoverSize }) {
         className="relative min-h-[150px] overflow-hidden rounded-[12px] bg-paper text-brand sm:min-h-[200px]"
         aria-hidden="true"
       >
+        <span className="absolute left-[17px] top-[18px] text-[9px] font-extrabold tracking-widest">
+          LESE
+          <br />
+          PAUSE
+        </span>
+      </div>
+    )
+  }
+  if (size === 'grid') {
+    return (
+      <div
+        data-testid="text-cover"
+        className="relative aspect-square w-full overflow-hidden rounded-md bg-paper text-brand"
+        aria-hidden="true"
+      >
+        <BookOpen size={28} className="absolute bottom-[14%] right-[14%] opacity-70" />
         <span className="absolute left-[17px] top-[18px] text-[9px] font-extrabold tracking-widest">
           LESE
           <br />

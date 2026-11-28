@@ -69,17 +69,18 @@ class TestGetAnalysis:
         _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
         article_id = _create_article(client)
 
+        current = analysis_service.CURRENT_ANALYSIS_VERSION
         first = client.get(f"/api/v1/articles/{article_id}/analysis")
-        assert first.json()["analysis_version"] == 1
+        assert first.json()["analysis_version"] == current
 
-        monkeypatch.setattr(analysis_service, "CURRENT_ANALYSIS_VERSION", 2)
+        monkeypatch.setattr(analysis_service, "CURRENT_ANALYSIS_VERSION", current + 1)
 
         second = client.get(f"/api/v1/articles/{article_id}/analysis")
         assert second.status_code == 200
-        assert second.json()["analysis_version"] == 2
+        assert second.json()["analysis_version"] == current + 1
 
         rows = db_session.query(ArticleAnalysis).filter_by(article_id=article_id).all()
-        assert {row.analysis_version for row in rows} == {1, 2}
+        assert {row.analysis_version for row in rows} == {current, current + 1}
 
     def test_other_user_gets_404(self, client: TestClient, db_session: Session) -> None:
         _login_as(client, db_session, username="alex_morgan", email="alex@example.com")

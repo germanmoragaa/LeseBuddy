@@ -47,6 +47,17 @@ required, max 50,000 characters, NFC-normalized once at creation in
 returns one in full. All three depend on `get_current_verified_user`; a request for another
 user's article returns 404, never a 403 that would leak its existence.
 
+The library (`/app/reader`) lists through the same endpoint:
+- **Filters:** `q` (case-insensitive search in the title, song title and primary artist) and
+  `kind` (`song`/`text`/`all`).
+- **Sorts:** `sort` is `recent`, `added` (alias `created`, the API default), `title` or `artist`.
+- **Extra fields:** each item carries `saved_words_count` (distinct words saved from it, from a
+  correlated subquery in the same SELECT). The response adds unfiltered per-kind `counts`.
+- **Bulk delete:** `POST /api/v1/articles/bulk-delete {ids}` deletes the caller's own articles
+  in one transaction and returns `{deleted}`. Unknown or other users' ids are ignored, never
+  reported, so a response can't reveal whether an id exists. Saved vocabulary items survive,
+  as with a single delete.
+
 `GET /api/v1/articles/{id}/analysis` returns that article's German NLP analysis — tokens
 (offsets, lemma, part of speech, detected morphology), sentence boundaries, and detected
 separable verbs — computing and storing it on first request and reusing the stored row after

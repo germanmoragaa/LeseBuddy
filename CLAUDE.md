@@ -197,11 +197,24 @@ future work:
   backend offset directly. `unicodedata.normalize("NFC", ...)` happens in exactly one place,
   `app/services/article_service.py`'s `create_article` — don't add a second normalization call
   site.
+- Apostrophe contractions (`"rauskomm'n"`, `"geht's"`) are expanded in a normalized copy before
+  spaCy runs (`app/services/nlp/contractions.py`, pure; ADR 0003's "Update: apostrophe
+  contractions"). Every token is mapped back to original offsets. `token.text` stays the
+  original surface and `token.normalized` holds the expansion. Candidates are confirmed by one
+  batched `dictionary_service.known_words` query per text. Never normalize text outside
+  `analyze_text`, and never store or send the normalized copy: DeepL and `original_text` always
+  get the original.
 - `app/services/analysis_service.py`'s `CURRENT_ANALYSIS_VERSION` constant gates
   `article_analyses`: bump it by hand when the pipeline logic or model changes, never edit a
   stored row in place. `get_or_create_analysis` computes off-database before inserting and
   handles the concurrent-request race the same way `auth_service.register_user` handles the
   username/email race (`except IntegrityError` → re-fetch).
+- Library: `GET /api/v1/articles` takes `q`, `kind` and `sort`, returns `saved_words_count`
+  per item and per-kind `counts`, and `POST /api/v1/articles/bulk-delete` deletes the caller's
+  own ids and ignores the rest (docs/architecture.md). The frontend lives in
+  `features/reader/ReaderLibrary.tsx` + `features/reader/library/`. Each item is a link (a
+  checkbox label in selection mode), and its ⋯ menu and checkbox are siblings, never nested.
+  Use `components/Dialog.tsx` for confirmations, never `window.confirm`.
 - `backend/scripts/seed_articles.py` (`uv run python -m scripts.seed_articles <email>`) seeds
   a few original German texts for local dev — the target user must already exist.
 - Frontend: `features/reader/useTokenSelection.ts` is the single source of truth for the

@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, BookOpen, Sparkles } from 'lucide-react'
-import { useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '../../components/Button'
 import { createArticle } from '../../lib/api'
@@ -16,6 +16,16 @@ export function AddText() {
   const [text, setText] = useState('')
   const wordCount = text.split(/\s+/).filter(Boolean).length
   const isTooLong = text.length > ARTICLE_TEXT_MAX_LENGTH
+  const { hash } = useLocation()
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  // The library's "Paste a text" button links to #paste: go straight to the text box.
+  useEffect(() => {
+    if (hash === '#paste') {
+      textareaRef.current?.scrollIntoView?.({ block: 'center' })
+      textareaRef.current?.focus()
+    }
+  }, [hash])
 
   const mutation = useMutation({
     mutationFn: createArticle,
@@ -89,6 +99,7 @@ export function AddText() {
           <label className="block">
             <span className="mb-1.5 block text-[10px] font-bold">German text</span>
             <textarea
+              ref={textareaRef}
               placeholder="Paste a German article, paragraph, or passage here…"
               value={text}
               onChange={(event) => setText(event.target.value)}

@@ -171,3 +171,34 @@ a second, sequential query rather than blocking the article view.
 - The eval fixture (`backend/tests/fixtures/nlp_eval.json`) is a small, manually reviewed set,
   not exhaustive coverage of German morphology — per `docs/blueprint.md` section 11, it's meant
   to catch regressions in cases already confirmed correct, not to prove general correctness.
+
+## Update: apostrophe contractions (analysis version 2, 2026-11-20)
+
+Lyrics are full of contractions (`"rauskomm'n"`, `"mei'm"`, `"geht's"`, `"'ne"`) that spaCy
+mis-tags (often `PROPN`) and the dictionary can't find. `analyze_text` now analyses a
+**normalized copy** of the text and maps every result back to the original:
+
+- `app/services/nlp/contractions.py` (pure) expands only words containing `'` or `’`. It tries a
+  small curated override table first (`nich'`, `manchma'`, `mei'm`, `'ne`, ...). Next, `X's`
+  becomes the two words `X es`. Last come suffix rules (`X'n` → `Xen`/`Xn`, `X'm` → `Xem`/`Xnem`,
+  `X'ne` → `Xene`, `X'` → `Xe`/`X`), keeping the first candidate the dictionary confirms. All of a
+  text's candidates are checked in **one** query (`dictionary_service.known_words`). Unconfirmed
+  candidates leave the word unchanged.
+- **Mapping back to the original:** every normalized character maps back to an original span (a
+  replacement maps to the whole replaced span). Tokens and sentences are mapped through that.
+  `whitespace_after` is recomputed from the original, because `"geht es"` has a space the
+  original `"geht's"` doesn't. A replacement is never allowed to become two tokens; the one
+  intended split, `'s`, is two separate replacements.
+- **Offsets stay in original coordinates:** `original_text[token.start:token.end] == token.text`
+  still holds for every token, and `text` is the original surface. A new `normalized` field holds
+  the expanded form (null when unchanged), and the Reader shows it as "Contracted form of …
+  (Detected)". Selection, dictionary lookup and vocabulary use the normalized lemma
+  (`rauskommen`). The dictionary's surface-form fallback uses `normalized`. DeepL still gets the
+  original line.
+- **Verb lemma repair:** a capitalized, sentence-initial expanded verb (`"Ruf'"` → `"Rufe"`) is
+  re-lemmatized from a lower-cased second pass, so `"Ruf' mich an"` gives `anrufen`. This applies
+  to expanded tokens only, and text without apostrophes produces exactly the same analysis as
+  before.
+- `CURRENT_ANALYSIS_VERSION` is now 2, so stored analyses are recomputed on next request.
+  Vocabulary occurrences store original offsets and are unaffected. Remaining limits are in
+  `backend/tests/fixtures/nlp_known_failures.md`.

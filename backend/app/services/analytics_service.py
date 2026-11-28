@@ -109,7 +109,7 @@ def _recommendation(
     recent_articles = list_articles_for_user(
         db, user, page=1, page_size=RECENT_ARTICLES_TO_SCAN, sort="recent"
     )
-    for article, progress_percent in recent_articles:
+    for article, progress_percent, _ in recent_articles:
         if progress_percent is None or progress_percent < 100:
             title = article.title or "your text"
             return "continue_reading", f'Pick up where you left off in "{title}"', article.id

@@ -47,6 +47,28 @@ function jsonResponse(body: unknown, status = 200) {
 
 interface MockOptions {
   selectionErrorCode?: string
+  lyrics?: string
+  analysis?: ArticleAnalysis
+}
+
+// An invented line with an apostrophe contraction the backend expanded for analysis.
+const CONTRACTED_LYRICS = "Wir spiel'n dort"
+const CONTRACTED_ANALYSIS: ArticleAnalysis = {
+  ...ANALYSIS,
+  tokens: [
+    makeToken({ text: 'Wir', start: 0, end: 3, whitespace_after: ' ', pos: 'PRON', lemma: 'wir' }),
+    makeToken({
+      text: "spiel'n",
+      start: 4,
+      end: 11,
+      whitespace_after: ' ',
+      pos: 'VERB',
+      lemma: 'spielen',
+      normalized: 'spielen',
+    }),
+    makeToken({ text: 'dort', start: 12, end: 16, pos: 'ADV' }),
+  ],
+  sentences: [{ start: 0, end: 16 }],
 }
 
 function mockFetch(options: MockOptions = {}) {
@@ -58,7 +80,7 @@ function mockFetch(options: MockOptions = {}) {
     language: 'de',
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
-    original_text: LYRICS,
+    original_text: options.lyrics ?? LYRICS,
     reading_position: null,
     song: null,
   }
@@ -72,7 +94,9 @@ function mockFetch(options: MockOptions = {}) {
   return vi.fn((rawUrl: string, init?: RequestInit) => {
     const url = new URL(rawUrl, 'http://localhost')
     const path = url.pathname
-    if (path.endsWith('/analysis')) return Promise.resolve(jsonResponse(ANALYSIS))
+    if (path.endsWith('/analysis')) {
+      return Promise.resolve(jsonResponse(options.analysis ?? ANALYSIS))
+    }
     if (path.endsWith('/vocabulary-occurrences')) return Promise.resolve(jsonResponse([]))
     if (path.endsWith('/dictionary')) {
       if (selectionError) return Promise.resolve(selectionError.clone())
@@ -192,5 +216,26 @@ describe('Reader with a song', () => {
     ).toBeInTheDocument()
     expect(screen.queryByText('raw backend message')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Save to vocabulary/ })).toBeDisabled()
+  })
+
+  it('labels an expanded contraction as a detected contracted form', async () => {
+    vi.stubGlobal('fetch', mockFetch({ lyrics: CONTRACTED_LYRICS, analysis: CONTRACTED_ANALYSIS }))
+    renderReader()
+
+    fireEvent.click(await screen.findByRole('button', { name: "spiel'n" }))
+
+    expect(await screen.findByTestId('contracted-form')).toHaveTextContent(
+      'Contracted form of spielen (Detected)',
+    )
+  })
+
+  it('shows no contracted-form note for ordinary words', async () => {
+    vi.stubGlobal('fetch', mockFetch({ lyrics: CONTRACTED_LYRICS, analysis: CONTRACTED_ANALYSIS }))
+    renderReader()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'dort' }))
+
+    expect(await screen.findByText(/Lemma:/)).toBeInTheDocument()
+    expect(screen.queryByTestId('contracted-form')).not.toBeInTheDocument()
   })
 })

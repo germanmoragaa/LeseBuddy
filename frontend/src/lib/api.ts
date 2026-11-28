@@ -206,10 +206,17 @@ export function saveSong(payload: SongCreatePayload): Promise<Article> {
   return apiPost<Article>('/songs', payload)
 }
 
+export type ArticleSort = 'recent' | 'added' | 'created' | 'title' | 'artist'
+export type ArticleKindFilter = 'all' | 'song' | 'text'
+
 export interface ListArticlesParams {
   page?: number
   pageSize?: number
-  sort?: 'created' | 'recent'
+  // 'created' is the API's older name for 'added'.
+  sort?: ArticleSort
+  // Case-insensitive search in the title, song title and primary artist.
+  q?: string
+  kind?: ArticleKindFilter
 }
 
 // Runtime guard against a backend still serving the pre-pagination, bare-array response —
@@ -231,6 +238,8 @@ export async function listArticles(params: ListArticlesParams = {}): Promise<Art
   if (params.page) query.set('page', String(params.page))
   if (params.pageSize) query.set('page_size', String(params.pageSize))
   if (params.sort) query.set('sort', params.sort)
+  if (params.q?.trim()) query.set('q', params.q.trim())
+  if (params.kind && params.kind !== 'all') query.set('kind', params.kind)
   const queryString = query.toString()
   const data = await apiFetch<unknown>(`/articles${queryString ? `?${queryString}` : ''}`)
   return assertArticleListResponse(data)
@@ -267,6 +276,11 @@ export function updateArticle(
 
 export function deleteArticle(articleId: string): Promise<void> {
   return apiDelete<void>(`/articles/${articleId}`)
+}
+
+// Deletes the caller's own articles among `ids`; unknown or foreign ids are ignored.
+export function bulkDeleteArticles(ids: string[]): Promise<{ deleted: number }> {
+  return apiPost<{ deleted: number }>('/articles/bulk-delete', { ids })
 }
 
 export function getDictionaryEntry(

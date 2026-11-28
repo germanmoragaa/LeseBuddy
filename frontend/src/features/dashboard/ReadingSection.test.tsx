@@ -120,6 +120,8 @@ describe('ReadingSection', () => {
     expect(screen.getByText(ARTICLES[1].title!)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /continue reading/i })).toBeInTheDocument()
     expect(screen.getByRole('progressbar')).toBeInTheDocument()
+    // Reading-time estimates were removed: meaningless for song lyrics.
+    expect(screen.queryByText(/min read/i)).not.toBeInTheDocument()
   })
 
   it('orders the featured card from whatever the API returns first, not by created_at', async () => {

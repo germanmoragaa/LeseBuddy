@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_clock, get_current_verified_user
@@ -10,17 +10,22 @@ from app.core.db import get_db
 from app.models import Deck, User
 from app.schemas.deck import (
     DeckCreateRequest,
+    DeckFromArticleRequest,
+    DeckFromArticleResponse,
     DeckItemsAddRequest,
     DeckListItem,
     DeckListResponse,
     DeckRead,
     DeckUpdateRequest,
 )
+from app.services.article_service import get_article_for_user
 from app.services.deck_service import (
+    ArticleNotSongError,
     DeckNameTakenError,
     VocabularyItemsNotOwnedError,
     add_items_to_deck,
     create_deck,
+    create_deck_from_article,
     delete_deck,
     get_deck_for_user,
     get_deck_with_counts_for_user,
@@ -73,6 +78,50 @@ def create(
     except DeckNameTakenError:
         raise _name_conflict() from None
     return _to_list_item(deck, total_count=0, due_count=0)
+
+
+@router.post(
+    "/from-article/{article_id}",
+    status_code=status.HTTP_201_CREATED,
+    response_model=DeckFromArticleResponse,
+    responses={200: {"description": "The song deck already existed and is returned as is."}},
+)
+def create_from_article(
+    article_id: uuid.UUID,
+    response: Response,
+    data: DeckFromArticleRequest | None = None,
+    user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+    now_fn: Callable[[], datetime] = Depends(get_clock),
+) -> DeckFromArticleResponse:
+    """One-click song deck: 201 with the new deck, or 200 with the existing one (idempotent).
+    The body is optional; include_saved_words defaults to true."""
+    article = get_article_for_user(db, user, article_id)
+    if article is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
+    include_saved_words = data.include_saved_words if data is not None else True
+    try:
+        deck, added_count, created = create_deck_from_article(
+            db, user, article, include_saved_words=include_saved_words
+        )
+    except ArticleNotSongError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "article_not_song",
+                "message": "Song decks can only be created from songs.",
+            },
+        ) from None
+    except DeckNameTakenError:
+        raise _name_conflict() from None
+
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    with_counts = get_deck_with_counts_for_user(db, user, deck.id, now_fn())
+    assert with_counts is not None  # just created or found for this user
+    return DeckFromArticleResponse(
+        deck=_to_list_item(*with_counts), added_count=added_count, created=created
+    )
 
 
 @router.get("", response_model=DeckListResponse)

@@ -5,6 +5,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 
 import { Button } from '../../components/Button'
 import { Card } from '../../components/Card'
+import { SongCover } from '../../components/SongCover'
 import { listVocabulary } from '../../lib/api'
 import { useAddItemsToDeck, useCreateDeck, useDecks } from '../decks/deckHooks'
 import { VocabularyDetailDrawer } from './VocabularyDetailDrawer'
@@ -112,6 +113,8 @@ export function Vocabulary() {
   const [showAddToDeck, setShowAddToDeck] = useState(false)
 
   const decksQuery = useDecks()
+  const selectedDeckSong =
+    decksQuery.data?.items.find((deck) => deck.id === deckId)?.source_song ?? null
 
   // Debounce typed search input rather than hitting the DB on every keystroke.
   useEffect(() => {
@@ -216,6 +219,13 @@ export function Vocabulary() {
             </option>
           ))}
         </select>
+        {/* A native <option> can't hold an image, so the selected song deck's cover sits
+            next to the select instead; song decks get a "♪" in the list itself. */}
+        {selectedDeckSong && (
+          <span aria-hidden="true" className="self-center" data-testid="deck-filter-cover">
+            <SongCover song={selectedDeckSong} size="card" />
+          </span>
+        )}
         <select
           aria-label="Filter by deck"
           value={deckId}
@@ -229,7 +239,7 @@ export function Vocabulary() {
           <option value="">All decks</option>
           {(decksQuery.data?.items ?? []).map((deck) => (
             <option key={deck.id} value={deck.id}>
-              {deck.name}
+              {deck.source_song ? `♪ ${deck.name}` : deck.name}
             </option>
           ))}
         </select>

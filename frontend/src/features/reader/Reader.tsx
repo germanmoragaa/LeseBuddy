@@ -223,6 +223,12 @@ export function Reader() {
     return indices
   }, [occurrences, tokens])
 
+  // Distinct words, not occurrences: the same word saved at two spots counts once.
+  const savedWordsCount = useMemo(
+    () => new Set(occurrences.map((occurrence) => occurrence.vocabulary_item_id)).size,
+    [occurrences],
+  )
+
   const savedItemId = useMemo(() => {
     if (!selection) return null
     const start = tokens[selection.startTokenIndex].start
@@ -401,6 +407,9 @@ export function Reader() {
               selection={selection}
               separableVerbs={analysisQuery.data.separable_verbs}
               savedItemId={savedItemId}
+              song={article.song}
+              songDeckId={article.song_deck_id ?? null}
+              savedWordsCount={savedWordsCount}
               translationDisabled={translationDisabled}
               onTranslationUnavailable={() => setTranslationDisabled(true)}
               onSaved={() => vocabularyOccurrencesQuery.refetch()}

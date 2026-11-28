@@ -19,8 +19,22 @@ function jsonResponse(body: unknown, status = 200) {
   return new Response(body === null ? null : JSON.stringify(body), { status })
 }
 
+// An invented song (never real lyrics or songs in tests, see CLAUDE.md).
+const SONG_DECK = {
+  ...DECK_FOOD,
+  id: 'deck-song',
+  name: 'Regen – Die Erfundenen',
+  source_article_id: 'song-article-1',
+  source_song: {
+    title: 'Regen',
+    primary_artist: 'Die Erfundenen',
+    cover_url: 'https://images.genius.com/regen.jpg',
+    cover_thumbnail_url: 'https://images.genius.com/regen-300x300.jpg',
+  },
+}
+
 interface MockOptions {
-  decks?: (typeof DECK_FOOD)[]
+  decks?: Array<typeof DECK_FOOD | typeof SONG_DECK>
   summary?: { due_count: number; next_due_at: string | null; total_cards: number }
 }
 
@@ -142,6 +156,18 @@ describe('FlashcardsStart', () => {
 
     expect(await screen.findByText('Food words')).toBeInTheDocument()
     expect(screen.getByText('2 due · 5 total')).toBeInTheDocument()
+  })
+
+  it('shows the cover thumbnail next to a song deck, and none next to other decks', async () => {
+    const { fn } = mockFetch({ decks: [DECK_FOOD, SONG_DECK] })
+    const { container } = renderFlashcards(fn)
+
+    expect(await screen.findByText('Regen – Die Erfundenen')).toBeInTheDocument()
+    const covers = container.querySelectorAll('img')
+    expect(covers).toHaveLength(1)
+    expect(covers[0]).toHaveAttribute('src', SONG_DECK.source_song.cover_thumbnail_url)
+    // Still started by the deck's own name, not the cover's alt text.
+    expect(screen.getByRole('button', { name: /^Regen – Die Erfundenen/ })).toBeInTheDocument()
   })
 
   it('creates a new deck', async () => {

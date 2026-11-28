@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 
 import { Button } from '../../components/Button'
 import { Card } from '../../components/Card'
+import { SongCover } from '../../components/SongCover'
 import { useCreateDeck, useDecks, useDeleteDeck, useRenameDeck } from '../decks/deckHooks'
 import { useReviewSummary } from './useReviewSummary'
 
@@ -135,12 +136,20 @@ export function FlashcardsStart() {
                     <button
                       type="button"
                       onClick={() => startSession(deck.id)}
-                      className="flex-1 text-left"
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
-                      <strong className="block text-[13px]">{deck.name}</strong>
-                      <small className="text-[10px] text-muted">
-                        {deck.due_count} due · {deck.total_count} total
-                      </small>
+                      {deck.source_song && (
+                        // Decorative: the deck is named after the song.
+                        <span aria-hidden="true" className="shrink-0">
+                          <SongCover song={deck.source_song} size="list" />
+                        </span>
+                      )}
+                      <span className="min-w-0">
+                        <strong className="block truncate text-[13px]">{deck.name}</strong>
+                        <small className="text-[10px] text-muted">
+                          {deck.due_count} due · {deck.total_count} total
+                        </small>
+                      </span>
                     </button>
                     <Button variant="ghost" onClick={() => startRenaming(deck.id, deck.name)}>
                       Rename

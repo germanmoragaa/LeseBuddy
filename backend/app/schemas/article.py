@@ -55,6 +55,9 @@ class ArticleListItem(BaseModel):
 class ArticleRead(ArticleListItem):
     original_text: str
     reading_position: int | None
+    # The current user's song deck for this article (POST /decks/from-article/{id}), if any.
+    # Always null for texts.
+    song_deck_id: UUID | None = None
 
 
 class ArticleKindCounts(BaseModel):

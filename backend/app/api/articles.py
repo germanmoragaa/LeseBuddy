@@ -42,6 +42,7 @@ from app.services.article_service import (
     set_reading_position,
     update_article,
 )
+from app.services.deck_service import song_deck_id_for_article
 from app.services.dictionary_service import dictionary_meanings, resolve_dictionary_entry
 from app.services.lyrics import is_context_line
 from app.services.selection import SelectionError, resolve_selection
@@ -71,7 +72,7 @@ def _excerpt(text: str, kind: str = "text") -> str | None:
         return None
     if len(collapsed) <= EXCERPT_MAX_LENGTH:
         return collapsed
-    return collapsed[:EXCERPT_MAX_LENGTH].rstrip() + "…"
+    return collapsed[:EXCERPT_MAX_LENGTH].rstrip() + "â€¦"
 
 
 def _to_list_item(
@@ -94,7 +95,7 @@ def _to_list_item(
     )
 
 
-def to_article_read(article: Article) -> ArticleRead:
+def to_article_read(article: Article, song_deck_id: uuid.UUID | None = None) -> ArticleRead:
     progress_percent = (
         None
         if article.reading_position is None
@@ -104,7 +105,17 @@ def to_article_read(article: Article) -> ArticleRead:
         **_to_list_item(article, progress_percent).model_dump(),
         original_text=article.original_text,
         reading_position=article.reading_position,
+        song_deck_id=song_deck_id,
     )
+
+
+def _read_for_user(db: Session, user: User, article: Article) -> ArticleRead:
+    """to_article_read plus the caller's song deck id, for an article that already existed
+    (a just-created one can't have a song deck yet). One extra query, songs only."""
+    song_deck_id = (
+        song_deck_id_for_article(db, user, article.id) if article.kind == "song" else None
+    )
+    return to_article_read(article, song_deck_id)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=ArticleRead)
@@ -161,7 +172,7 @@ def get_article(
     article = get_article_for_user(db, user, article_id)
     if article is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
-    return to_article_read(article)
+    return _read_for_user(db, user, article)
 
 
 @router.patch("/{article_id}", response_model=ArticleRead)
@@ -175,7 +186,7 @@ def update(
     if article is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
     article = update_article(db, article, data.title)
-    return to_article_read(article)
+    return _read_for_user(db, user, article)
 
 
 @router.delete("/{article_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -187,7 +198,7 @@ def delete(
     article = get_article_for_user(db, user, article_id)
     if article is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
-    # Cascades to article_analyses and article_vocabulary only — vocabulary_items (no FK to
+    # Cascades to article_analyses and article_vocabulary only â€” vocabulary_items (no FK to
     # articles) are untouched. See docs/blueprint.md section 7's deletion policy.
     delete_article(db, article)
 
@@ -202,7 +213,7 @@ def open(
     if article is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
     article = open_article(db, article)
-    return to_article_read(article)
+    return _read_for_user(db, user, article)
 
 
 @router.patch("/{article_id}/position", response_model=ArticleRead)
@@ -221,7 +232,7 @@ def update_position(
             detail="offset is beyond the end of the article",
         )
     article = set_reading_position(db, article, data.offset)
-    return to_article_read(article)
+    return _read_for_user(db, user, article)
 
 
 @router.get("/{article_id}/analysis", response_model=ArticleAnalysisResult)
@@ -280,7 +291,7 @@ def get_vocabulary_occurrences(
     user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db),
 ) -> list[VocabularyOccurrenceSummary]:
-    """Used to highlight words already in the user's vocabulary while reading — kept
+    """Used to highlight words already in the user's vocabulary while reading â€” kept
     separate from /analysis, which is cached per-article-version independent of any user."""
     article = get_article_for_user(db, user, article_id)
     if article is None:

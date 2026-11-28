@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 
 import { Button } from '../../components/Button'
+import { SongCover } from '../../components/SongCover'
 import type { Deck } from '../../types/deck'
 
 interface DeckPickerProps {
@@ -10,6 +12,10 @@ interface DeckPickerProps {
   onCreateDeck: (name: string) => void
   isCreating?: boolean
   disabled?: boolean
+  // The open song's own deck: listed first and labeled "This song".
+  songDeckId?: string | null
+  // Rendered above the list, e.g. WordDetailPanel's one-click song deck suggestion.
+  suggestion?: ReactNode
 }
 
 // Shared between WordDetailPanel's save flow and Vocabulary's bulk "Add to deck" action - a
@@ -22,6 +28,8 @@ export function DeckPicker({
   onCreateDeck,
   isCreating = false,
   disabled = false,
+  songDeckId = null,
+  suggestion,
 }: DeckPickerProps) {
   const [newDeckName, setNewDeckName] = useState('')
 
@@ -32,11 +40,17 @@ export function DeckPicker({
     setNewDeckName('')
   }
 
+  const songDeck = songDeckId ? decks.find((deck) => deck.id === songDeckId) : undefined
+  const orderedDecks = songDeck
+    ? [songDeck, ...decks.filter((deck) => deck.id !== songDeck.id)]
+    : decks
+
   return (
     <div>
-      {decks.length > 0 && (
+      {suggestion}
+      {orderedDecks.length > 0 && (
         <ul className="flex flex-col gap-1.5">
-          {decks.map((deck) => (
+          {orderedDecks.map((deck) => (
             <li key={deck.id}>
               <label className="flex items-center gap-2 text-[12px] text-ink">
                 <input
@@ -45,7 +59,20 @@ export function DeckPicker({
                   onChange={() => onToggle(deck.id)}
                   disabled={disabled}
                 />
-                {deck.name}
+                {deck.source_song && (
+                  // Decorative here: the deck name next to it already says which song.
+                  <span aria-hidden="true" className="shrink-0">
+                    <SongCover song={deck.source_song} size="card" />
+                  </span>
+                )}
+                <span className="min-w-0 truncate">{deck.name}</span>
+                {/* The space keeps the checkbox's accessible name "<deck> This song". */}
+                {deck.id === songDeck?.id && ' '}
+                {deck.id === songDeck?.id && (
+                  <span className="shrink-0 rounded-full bg-surface-mint px-2 py-0.5 text-[10px] font-bold text-brand">
+                    This song
+                  </span>
+                )}
               </label>
             </li>
           ))}

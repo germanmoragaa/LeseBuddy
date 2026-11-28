@@ -1,12 +1,17 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Uuid, delete, func, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
-from app.models import Deck, DeckItem, Flashcard, User, VocabularyItem
+from app.models import Article, ArticleVocabulary, Deck, DeckItem, Flashcard, User, VocabularyItem
+
+# Matches decks.name's column length and DeckCreateRequest's max_length.
+DECK_NAME_MAX_LENGTH = 60
+# How many times a song deck retries with the next " (n)" suffix after losing a name race.
+SONG_DECK_CREATE_ATTEMPTS = 5
 
 
 class DeckNameTakenError(Exception):
@@ -15,6 +20,10 @@ class DeckNameTakenError(Exception):
 
 class VocabularyItemsNotOwnedError(Exception):
     """Raised when one or more vocabulary_item_ids don't belong to the user (or don't exist)."""
+
+
+class ArticleNotSongError(Exception):
+    """Raised when a song deck is requested for an article whose kind isn't "song"."""
 
 
 def _find_deck_by_name(db: Session, user_id: uuid.UUID, name: str) -> Deck | None:
@@ -52,6 +61,9 @@ def _counts_query(now: datetime):
         .outerjoin(DeckItem, DeckItem.deck_id == Deck.id)
         .outerjoin(Flashcard, Flashcard.vocabulary_item_id == DeckItem.vocabulary_item_id)
         .group_by(Deck.id)
+        # selectin, not joined: a JOIN would have to join the GROUP BY. Two extra queries per
+        # request, however many decks, for the song covers (DeckRead.source_song).
+        .options(selectinload(Deck.source_article).selectinload(Article.song))
     )
 
 
@@ -142,6 +154,100 @@ def add_item_to_decks(
     stmt = stmt.on_conflict_do_nothing(index_elements=["deck_id", "vocabulary_item_id"])
     db.execute(stmt)
     db.commit()
+
+
+def song_deck_base_name(title: str, primary_artist: str) -> str:
+    return f"{title.strip()} – {primary_artist.strip()}"
+
+
+def _fit_deck_name(base: str, suffix: str = "") -> str:
+    """Trims `base` so base + suffix fits the deck name limit; the suffix is never cut."""
+    return base[: DECK_NAME_MAX_LENGTH - len(suffix)].rstrip() + suffix
+
+
+def _free_deck_name(db: Session, user_id: uuid.UUID, base: str) -> str:
+    """`base` if the user has no deck by that name (case-insensitively), else the first free
+    "base (2)", "base (3)", ..."""
+    taken = set(db.scalars(select(func.lower(Deck.name)).where(Deck.user_id == user_id)).all())
+    attempt = 1
+    while True:
+        candidate = _fit_deck_name(base, "" if attempt == 1 else f" ({attempt})")
+        if candidate.lower() not in taken:
+            return candidate
+        attempt += 1
+
+
+def find_song_deck(db: Session, user_id: uuid.UUID, article_id: uuid.UUID) -> Deck | None:
+    return db.scalar(
+        select(Deck).where(Deck.user_id == user_id, Deck.source_article_id == article_id)
+    )
+
+
+def song_deck_id_for_article(db: Session, user: User, article_id: uuid.UUID) -> uuid.UUID | None:
+    return db.scalar(
+        select(Deck.id).where(Deck.user_id == user.id, Deck.source_article_id == article_id)
+    )
+
+
+def _add_article_words_to_deck(db: Session, deck_id: uuid.UUID, article_id: uuid.UUID) -> int:
+    """Adds every vocabulary item with an occurrence in the article, in one INSERT ... SELECT.
+    The article's occurrences are its owner's own words, so no ownership check is needed."""
+    words = (
+        select(literal(deck_id, Uuid), ArticleVocabulary.vocabulary_item_id)
+        .where(ArticleVocabulary.article_id == article_id)
+        .distinct()
+    )
+    stmt = (
+        pg_insert(DeckItem.__table__)
+        .from_select(["deck_id", "vocabulary_item_id"], words)
+        .on_conflict_do_nothing(index_elements=["deck_id", "vocabulary_item_id"])
+        # Counted from RETURNING: rowcount isn't reliable for INSERT ... SELECT here.
+        .returning(DeckItem.__table__.c.vocabulary_item_id)
+    )
+    return len(db.execute(stmt).all())
+
+
+def create_deck_from_article(
+    db: Session, user: User, article: Article, *, include_saved_words: bool
+) -> tuple[Deck, int, bool]:
+    """Creates the user's song deck for `article`, named "<title> – <primary_artist>", or
+    returns the existing one. Returns (deck, added_count, created). Idempotent: a second call
+    returns the linked deck with added_count 0.
+
+    The deck and its words commit together. Losing a race on the partial unique index
+    (user_id, source_article_id) means another request created the song deck, which is
+    returned. Losing one on the name index means the name was taken in the meantime, so the
+    next " (n)" suffix is tried."""
+    if article.kind != "song" or article.song is None:
+        raise ArticleNotSongError
+
+    # Plain values: a rollback below expires the ORM objects.
+    user_id, article_id = user.id, article.id
+    existing = find_song_deck(db, user_id, article_id)
+    if existing is not None:
+        return existing, 0, False
+
+    base = song_deck_base_name(article.song.title, article.song.primary_artist)
+    for _ in range(SONG_DECK_CREATE_ATTEMPTS):
+        deck = Deck(
+            user_id=user_id, name=_free_deck_name(db, user_id, base), source_article_id=article_id
+        )
+        db.add(deck)
+        try:
+            db.flush()
+            added_count = (
+                _add_article_words_to_deck(db, deck.id, article_id) if include_saved_words else 0
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing = find_song_deck(db, user_id, article_id)
+            if existing is not None:
+                return existing, 0, False
+            continue
+        db.refresh(deck)
+        return deck, added_count, True
+    raise DeckNameTakenError
 
 
 def remove_item_from_deck(db: Session, deck: Deck, vocabulary_item_id: uuid.UUID) -> None:

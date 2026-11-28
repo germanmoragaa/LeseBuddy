@@ -13,7 +13,13 @@ import type {
   RegisterPayload,
   VerifyEmailPayload,
 } from '../types/auth'
-import type { Deck, DeckCreatePayload, DeckListResponse, DeckUpdatePayload } from '../types/deck'
+import type {
+  Deck,
+  DeckCreatePayload,
+  DeckFromArticleResponse,
+  DeckListResponse,
+  DeckUpdatePayload,
+} from '../types/deck'
 import type { DictionaryLookupResult } from '../types/dictionary'
 import type {
   DueFlashcardsResponse,
@@ -391,6 +397,16 @@ export function listDecks(): Promise<DeckListResponse> {
 
 export function createDeck(payload: DeckCreatePayload): Promise<Deck> {
   return apiPost<Deck>('/decks', payload)
+}
+
+// Idempotent: returns the existing song deck if there is one.
+export function createSongDeck(
+  articleId: string,
+  includeSavedWords = true,
+): Promise<DeckFromArticleResponse> {
+  return apiPost<DeckFromArticleResponse>(`/decks/from-article/${articleId}`, {
+    include_saved_words: includeSavedWords,
+  })
 }
 
 export function updateDeck(deckId: string, payload: DeckUpdatePayload): Promise<Deck> {

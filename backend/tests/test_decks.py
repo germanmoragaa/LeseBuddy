@@ -3,14 +3,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from factories import make_user
+from alembic import command
+from alembic.config import Config
+from factories import make_song, make_user
 from fastapi.testclient import TestClient
+from sqlalchemy import inspect
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_clock
+from app.core.config import get_settings
 from app.main import app as fastapi_app
-from app.models import Deck, DeckItem, Flashcard
+from app.models import Deck, DeckItem, Flashcard, User
 from app.scripts.import_dictionary import import_dictionary
+from app.services import deck_service
 
 FIXTURE_PATH = str(Path(__file__).parent / "fixtures" / "dictionary" / "sample.jsonl")
 VALID_PASSWORD = "correct horse battery staple"
@@ -542,3 +548,309 @@ class TestReviewsDeckFilter:
         response = client.get("/api/v1/reviews/summary", params={"deck_id": deck["id"]})
 
         assert response.status_code == 404
+
+
+# Invented lyric-style lines (never real lyrics, see CLAUDE.md): one word per line to save.
+SONG_LYRICS = "[Strophe 1]\nDer Hund schläft im Regen\nDas Buch liegt am Fenster"
+LONG_TITLE = "Ein sehr langer erfundener Liedtitel über den Regen"
+# The revision before song decks: the migration test downgrades to it and back.
+SONG_DECK_PREVIOUS_REVISION = "c5d2b8e41a09"
+
+
+def _login_with_user(client: TestClient, db_session: Session, *, username: str, email: str) -> User:
+    user = make_user(
+        db_session, email=email, username=username, password=VALID_PASSWORD, email_verified=True
+    )
+    response = client.post(
+        "/api/v1/auth/login", json={"identifier": username, "password": VALID_PASSWORD}
+    )
+    assert response.status_code == 200
+    return user
+
+
+def _song_deck(client: TestClient, article_id: object, **body: object):
+    url = f"/api/v1/decks/from-article/{article_id}"
+    return client.post(url, json=body) if body else client.post(url)
+
+
+class TestCreateDeckFromArticle:
+    def test_creates_linked_deck_named_after_the_song(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, title="Regen", primary_artist="Die Erfundenen")
+
+        response = _song_deck(client, song.id)
+
+        assert response.status_code == 201
+        body = response.json()
+        assert body["created"] is True
+        assert body["added_count"] == 0
+        assert body["deck"]["name"] == "Regen – Die Erfundenen"
+        assert body["deck"]["source_article_id"] == str(song.id)
+        assert body["deck"]["source_song"]["cover_thumbnail_url"] == song.song.cover_thumbnail_url
+        assert body["deck"]["total_count"] == 0
+
+    def test_adds_words_already_saved_from_the_song(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, lyrics=SONG_LYRICS)
+        hund = _save_word(client, str(song.id), "Hund")
+        _save_word(client, str(song.id), "Buch")
+        # A word saved only from another article stays out of the song deck.
+        other_article = _create_article(client, "Die Katze schläft.")
+        _save_word(client, other_article, "Katze")
+
+        response = _song_deck(client, song.id)
+
+        body = response.json()
+        assert body["added_count"] == 2
+        assert body["deck"]["total_count"] == 2
+        deck_items = client.get("/api/v1/vocabulary", params={"deck_id": body["deck"]["id"]})
+        lemmas = {item["lemma"] for item in deck_items.json()["items"]}
+        assert lemmas == {"Hund", "Buch"}
+        assert client.get(f"/api/v1/vocabulary/{hund['id']}").json()["deck_ids"] == [
+            body["deck"]["id"]
+        ]
+
+    def test_include_saved_words_false_creates_an_empty_deck(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, lyrics=SONG_LYRICS)
+        _save_word(client, str(song.id), "Hund")
+
+        body = _song_deck(client, song.id, include_saved_words=False).json()
+
+        assert body["added_count"] == 0
+        assert body["deck"]["total_count"] == 0
+
+    def test_second_call_returns_the_same_deck(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, lyrics=SONG_LYRICS)
+        _save_word(client, str(song.id), "Hund")
+        first = _song_deck(client, song.id).json()
+
+        response = _song_deck(client, song.id)
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["created"] is False
+        assert body["added_count"] == 0
+        assert body["deck"]["id"] == first["deck"]["id"]
+        assert body["deck"]["total_count"] == 1
+        assert db_session.query(Deck).count() == 1
+
+    def test_text_article_gets_422(self, client: TestClient, db_session: Session) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article_id = _create_article(client, "Der Hund schläft.")
+
+        response = _song_deck(client, article_id)
+
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "article_not_song"
+        assert db_session.query(Deck).count() == 0
+
+    def test_other_users_song_gets_404(self, client: TestClient, db_session: Session) -> None:
+        owner = make_user(db_session, email="alex@example.com", username="alex_morgan")
+        song = make_song(db_session, owner)
+        _login_as(client, db_session, username="bailey_jones", email="bailey@example.com")
+
+        response = _song_deck(client, song.id)
+
+        assert response.status_code == 404
+        assert db_session.query(Deck).count() == 0
+
+    def test_unknown_article_gets_404(self, client: TestClient, db_session: Session) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+
+        assert _song_deck(client, uuid.uuid4()).status_code == 404
+
+    def test_name_taken_by_an_unlinked_deck_gets_a_suffix(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, title="Regen", primary_artist="Die Erfundenen")
+        _create_deck(client, "regen – die erfundenen")
+        _create_deck(client, "Regen – Die Erfundenen (2)")
+
+        body = _song_deck(client, song.id).json()
+
+        assert body["deck"]["name"] == "Regen – Die Erfundenen (3)"
+        assert body["deck"]["source_article_id"] == str(song.id)
+
+    def test_long_names_are_trimmed_to_the_deck_name_limit(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, title=LONG_TITLE, primary_artist="Die Erfundenen")
+        full_name = f"{LONG_TITLE} – Die Erfundenen"
+        assert len(full_name) > 60
+
+        name = _song_deck(client, song.id).json()["deck"]["name"]
+
+        assert name == full_name[:60].rstrip()
+        assert len(name) <= 60
+
+    def test_suffix_is_kept_whole_when_trimming(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, title=LONG_TITLE, primary_artist="Die Erfundenen")
+        full_name = f"{LONG_TITLE} – Die Erfundenen"
+        _create_deck(client, full_name[:60].rstrip())
+
+        name = _song_deck(client, song.id).json()["deck"]["name"]
+
+        assert name == full_name[: 60 - len(" (2)")].rstrip() + " (2)"
+        assert len(name) <= 60
+
+    def test_lost_name_race_retries_with_the_next_suffix(
+        self, client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, title="Regen", primary_artist="Die Erfundenen")
+        _create_deck(client, "Regen – Die Erfundenen")
+        real_free_name = deck_service._free_deck_name
+        calls: list[str] = []
+
+        def stale_free_name(db: Session, user_id: uuid.UUID, base: str) -> str:
+            # The first call misses the deck that "another request" just created.
+            calls.append(base)
+            return base if len(calls) == 1 else real_free_name(db, user_id, base)
+
+        monkeypatch.setattr(deck_service, "_free_deck_name", stale_free_name)
+
+        response = _song_deck(client, song.id)
+
+        assert response.status_code == 201
+        assert response.json()["deck"]["name"] == "Regen – Die Erfundenen (2)"
+        assert len(calls) == 2
+
+    def test_lost_link_race_returns_the_deck_the_other_request_created(
+        self, client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user)
+        winner = Deck(user_id=user.id, name="Created elsewhere", source_article_id=song.id)
+        db_session.add(winner)
+        db_session.flush()
+        real_find = deck_service.find_song_deck
+        calls: list[uuid.UUID] = []
+
+        def stale_find(db: Session, user_id: uuid.UUID, article_id: uuid.UUID) -> Deck | None:
+            # The pre-check runs before the other request commits, so it sees nothing.
+            calls.append(article_id)
+            return None if len(calls) == 1 else real_find(db, user_id, article_id)
+
+        monkeypatch.setattr(deck_service, "find_song_deck", stale_find)
+
+        response = _song_deck(client, song.id)
+
+        assert response.status_code == 200
+        assert response.json()["deck"]["id"] == str(winner.id)
+        assert response.json()["created"] is False
+        assert db_session.query(Deck).count() == 1
+
+    def test_deleting_the_song_keeps_the_deck_and_its_words(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user, lyrics=SONG_LYRICS)
+        _save_word(client, str(song.id), "Hund")
+        deck_id = _song_deck(client, song.id).json()["deck"]["id"]
+
+        assert client.delete(f"/api/v1/articles/{song.id}").status_code == 204
+
+        deck = client.get(f"/api/v1/decks/{deck_id}").json()
+        assert deck["source_article_id"] is None
+        assert deck["source_song"] is None
+        assert deck["total_count"] == 1
+
+    def test_article_detail_includes_the_song_deck_id(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user)
+        assert client.get(f"/api/v1/articles/{song.id}").json()["song_deck_id"] is None
+
+        deck_id = _song_deck(client, song.id).json()["deck"]["id"]
+
+        assert client.get(f"/api/v1/articles/{song.id}").json()["song_deck_id"] == deck_id
+        assert client.post(f"/api/v1/articles/{song.id}/open").json()["song_deck_id"] == deck_id
+
+    def test_article_detail_song_deck_id_is_per_user(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        user = _login_with_user(
+            client, db_session, username="alex_morgan", email="alex@example.com"
+        )
+        song = make_song(db_session, user)
+        _song_deck(client, song.id)
+        # A deck pointing at the article but owned by someone else never shows up.
+        other = make_user(db_session, email="bailey@example.com", username="bailey_jones")
+        db_session.query(Deck).filter(Deck.user_id == user.id).update(
+            {Deck.user_id: other.id}, synchronize_session=False
+        )
+
+        assert client.get(f"/api/v1/articles/{song.id}").json()["song_deck_id"] is None
+
+    def test_plain_decks_have_no_source(self, client: TestClient, db_session: Session) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        _create_deck(client, "Food words")
+
+        item = client.get("/api/v1/decks").json()["items"][0]
+
+        assert item["source_article_id"] is None
+        assert item["source_song"] is None
+
+
+class TestSongDeckMigration:
+    """Runs against the test database itself, so it must leave it at head."""
+
+    def test_downgrade_and_upgrade(self, test_engine: Engine) -> None:
+        alembic_cfg = Config("alembic.ini")
+        alembic_cfg.set_main_option("sqlalchemy.url", get_settings().test_database_url)
+
+        def deck_schema() -> tuple[set[str], set[str]]:
+            inspector = inspect(test_engine)
+            columns = {column["name"] for column in inspector.get_columns("decks")}
+            indexes = {index["name"] for index in inspector.get_indexes("decks")}
+            return columns, indexes
+
+        try:
+            command.downgrade(alembic_cfg, SONG_DECK_PREVIOUS_REVISION)
+            columns, indexes = deck_schema()
+            assert "source_article_id" not in columns
+            assert "ix_decks_user_id_source_article_id" not in indexes
+        finally:
+            command.upgrade(alembic_cfg, "head")
+
+        columns, indexes = deck_schema()
+        assert "source_article_id" in columns
+        assert "ix_decks_user_id_source_article_id" in indexes

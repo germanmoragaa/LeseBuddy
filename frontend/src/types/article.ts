@@ -39,6 +39,8 @@ export interface ArticleListItem {
 export interface Article extends ArticleListItem {
   original_text: string
   reading_position: number | null
+  // The current user's song deck for this song, if created. Always null for texts.
+  song_deck_id?: string | null
 }
 
 export interface ArticleCreatePayload {

@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bookmark, BookmarkCheck, Languages, Loader2, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Bookmark, BookmarkCheck, Languages, Loader2, Plus, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { Button } from '../../components/Button'
+import { SongCover } from '../../components/SongCover'
+import { Toast } from '../../components/Toast'
 import {
   ApiError,
   getDictionaryEntry,
@@ -14,9 +16,15 @@ import {
 } from '../../lib/api'
 import type { CodePointIndex } from '../../lib/textOffsets'
 import type { SeparableVerb, Token } from '../../types/analysis'
-import type { ArticleKind } from '../../types/article'
+import type { ArticleKind, SongMetadata } from '../../types/article'
 import { DeckPicker } from '../decks/DeckPicker'
-import { useAddItemsToDeck, useCreateDeck, useDecks, useRemoveItemFromDeck } from '../decks/deckHooks'
+import {
+  useAddItemsToDeck,
+  useCreateDeck,
+  useCreateSongDeck,
+  useDecks,
+  useRemoveItemFromDeck,
+} from '../decks/deckHooks'
 import { readLastUsedDeckIds, writeLastUsedDeckIds } from '../decks/lastUsedDecks'
 import { formatMorph, genderArticle, posLabel, resolveGender } from './grammarLabels'
 import { selectionErrorMessage } from './selectionErrors'
@@ -32,6 +40,11 @@ interface WordDetailPanelProps {
   selection: TokenSelectionRange
   separableVerbs: SeparableVerb[]
   savedItemId: string | null
+  // Songs only: offered as a one-click deck while songDeckId is null.
+  song?: SongMetadata | null
+  songDeckId?: string | null
+  // Distinct words already saved from this article (the suggestion's "Includes N words").
+  savedWordsCount?: number
   translationDisabled: boolean
   onTranslationUnavailable: () => void
   onSaved: () => void
@@ -59,6 +72,9 @@ export function WordDetailPanel({
   selection,
   separableVerbs,
   savedItemId,
+  song = null,
+  songDeckId = null,
+  savedWordsCount = 0,
   translationDisabled,
   onTranslationUnavailable,
   onSaved,
@@ -75,6 +91,10 @@ export function WordDetailPanel({
   const contextNoun = isSong ? 'line' : 'sentence'
   const [showAllGlosses, setShowAllGlosses] = useState(false)
   const [pendingDeckIds, setPendingDeckIds] = useState<string[]>(() => readLastUsedDeckIds())
+  // The song deck is preselected for every new word unless unchecked for this one.
+  const [songDeckUnchecked, setSongDeckUnchecked] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const dismissToast = useCallback(() => setToast(null), [])
 
   // Move focus into the panel on open. Returning focus to the word that triggered it is the
   // caller's responsibility (Reader.tsx's onClose) — this component doesn't know which
@@ -128,12 +148,41 @@ export function WordDetailPanel({
     onSuccess: (result) => setSentenceTranslation(result.sentence_translation),
   })
 
+  const decksQuery = useDecks()
+  const savedItemQuery = useQuery({
+    queryKey: ['vocabulary-item', savedItem?.id],
+    queryFn: () => getVocabularyItem(savedItem!.id),
+    enabled: savedItem !== null,
+  })
+  const createDeckMutation = useCreateDeck()
+  const createSongDeckMutation = useCreateSongDeck(articleId)
+  const addItemsToDeckMutation = useAddItemsToDeck()
+  const removeItemFromDeckMutation = useRemoveItemFromDeck()
+
+  const decks = decksQuery.data?.items ?? []
+  // The deck list is the source of truth (it gets the new deck as soon as it's created); the
+  // article's song_deck_id covers the moment before the list has loaded.
+  const linkedSongDeckId = isSong
+    ? (decks.find((deck) => deck.source_article_id === articleId)?.id ?? songDeckId)
+    : null
+  const showSongDeckSuggestion =
+    isSong && song !== null && decksQuery.isSuccess && linkedSongDeckId === null
+
+  // What a save sends: the last-used decks plus, unless unchecked, this song's deck. The song
+  // deck overrides the last-used preselection for itself only.
+  const pendingWithSongDeck =
+    linkedSongDeckId && !songDeckUnchecked && !pendingDeckIds.includes(linkedSongDeckId)
+      ? [...pendingDeckIds, linkedSongDeckId]
+      : pendingDeckIds
+
   const saveMutation = useMutation({
-    mutationFn: () => saveVocabularyItem(articleId, start, end, pendingDeckIds),
+    mutationFn: () => saveVocabularyItem(articleId, start, end, pendingWithSongDeck),
     onSuccess: (result) => {
       setSavedItem({ id: result.item.id })
       setTranslationPending(result.translation_pending)
-      writeLastUsedDeckIds(pendingDeckIds)
+      // A song deck is preselected by its own rule, so it never leaks into other songs'
+      // (or texts') last-used preselection.
+      writeLastUsedDeckIds(pendingWithSongDeck.filter((id) => id !== linkedSongDeckId))
       // Saving a word creates its flashcard (see backend/app/services/vocabulary_service.py),
       // so due-card counts/lists elsewhere in the app need to refresh too.
       queryClient.invalidateQueries({ queryKey: ['reviews'] })
@@ -143,21 +192,10 @@ export function WordDetailPanel({
     },
   })
 
-  const decksQuery = useDecks()
-  const savedItemQuery = useQuery({
-    queryKey: ['vocabulary-item', savedItem?.id],
-    queryFn: () => getVocabularyItem(savedItem!.id),
-    enabled: savedItem !== null,
-  })
-  const createDeckMutation = useCreateDeck()
-  const addItemsToDeckMutation = useAddItemsToDeck()
-  const removeItemFromDeckMutation = useRemoveItemFromDeck()
-
-  const decks = decksQuery.data?.items ?? []
   // Before saving, membership is just local, pending selection; once saved, the picker
   // reflects (and edits) the item's real deck membership immediately rather than waiting
   // for another save.
-  const selectedDeckIds = savedItem ? (savedItemQuery.data?.deck_ids ?? []) : pendingDeckIds
+  const selectedDeckIds = savedItem ? (savedItemQuery.data?.deck_ids ?? []) : pendingWithSongDeck
 
   function toggleDeck(deckId: string) {
     if (savedItem) {
@@ -168,9 +206,30 @@ export function WordDetailPanel({
       }
       return
     }
+    if (deckId === linkedSongDeckId) {
+      const wasSelected = pendingWithSongDeck.includes(deckId)
+      setSongDeckUnchecked(wasSelected)
+      if (wasSelected) setPendingDeckIds((current) => current.filter((id) => id !== deckId))
+      return
+    }
     setPendingDeckIds((current) =>
       current.includes(deckId) ? current.filter((id) => id !== deckId) : [...current, deckId],
     )
+  }
+
+  function createSongDeck() {
+    createSongDeckMutation.mutate(undefined, {
+      onSuccess: (result) => {
+        setSongDeckUnchecked(false)
+        // A new song deck already holds every word saved from this song, this one included.
+        // An existing one (made in another tab) might not.
+        if (savedItem && !result.created) {
+          addItemsToDeckMutation.mutate({ deckId: result.deck.id, vocabularyItemIds: [savedItem.id] })
+        }
+        const words = `${result.added_count} word${result.added_count === 1 ? '' : 's'}`
+        setToast(result.created ? `Deck created · ${words} added` : 'Song deck selected')
+      },
+    })
   }
 
   function createDeckAndSelect(name: string) {
@@ -439,6 +498,18 @@ export function WordDetailPanel({
               onCreateDeck={createDeckAndSelect}
               isCreating={createDeckMutation.isPending}
               disabled={savedItem !== null && savedItemQuery.isPending}
+              songDeckId={linkedSongDeckId}
+              suggestion={
+                showSongDeckSuggestion && song ? (
+                  <SongDeckSuggestion
+                    song={song}
+                    savedWordsCount={savedWordsCount}
+                    isPending={createSongDeckMutation.isPending}
+                    isError={createSongDeckMutation.isError}
+                    onCreate={createSongDeck}
+                  />
+                ) : null
+              }
             />
           </div>
 
@@ -480,6 +551,55 @@ export function WordDetailPanel({
           )}
         </div>
       </aside>
+      {toast && <Toast message={toast} onDismiss={dismissToast} />}
+    </div>
+  )
+}
+
+function SongDeckSuggestion({
+  song,
+  savedWordsCount,
+  isPending,
+  isError,
+  onCreate,
+}: {
+  song: SongMetadata
+  savedWordsCount: number
+  isPending: boolean
+  isError: boolean
+  onCreate: () => void
+}) {
+  // The backend picks the final name (it may add " (2)" or trim to 60 characters).
+  const name = `${song.title} – ${song.primary_artist}`
+  return (
+    <div className="mb-2">
+      <button
+        type="button"
+        onClick={onCreate}
+        disabled={isPending}
+        className="flex w-full items-center gap-2.5 rounded-sm border border-dashed border-surface-mint-strong bg-surface-mint/50 px-2.5 py-2 text-left transition hover:bg-surface-mint focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action disabled:opacity-60"
+      >
+        <span aria-hidden="true" className="shrink-0">
+          <SongCover song={song} size="card" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[12px] font-bold text-ink">
+            {isPending ? 'Creating deck…' : `Create deck "${name}"`}
+          </span>
+          {savedWordsCount > 0 && (
+            <span className="block text-[10px] text-muted">
+              Includes {savedWordsCount} word{savedWordsCount === 1 ? '' : 's'} you already saved
+              from this song
+            </span>
+          )}
+        </span>
+        <Plus size={16} aria-hidden="true" className="shrink-0 text-brand" />
+      </button>
+      {isError && (
+        <p className="mt-1 text-[11px] text-danger" role="alert">
+          Couldn't create the song deck. Please try again.
+        </p>
+      )}
     </div>
   )
 }

@@ -46,7 +46,7 @@ from app.services.lyrics import is_context_line
 from app.services.selection import SelectionError, resolve_selection
 from app.services.translation.provider import TranslationProvider
 from app.services.translation_service import RETRYABLE_TRANSLATION_ERRORS, translate_selection
-from app.services.vocabulary_service import list_occurrences_for_article
+from app.services.vocabulary_service import occurrence_summaries_for_article
 
 router = APIRouter(prefix="/api/v1/articles", tags=["articles"])
 
@@ -70,7 +70,7 @@ def _excerpt(text: str, kind: str = "text") -> str | None:
         return None
     if len(collapsed) <= EXCERPT_MAX_LENGTH:
         return collapsed
-    return collapsed[:EXCERPT_MAX_LENGTH].rstrip() + "â€¦"
+    return collapsed[:EXCERPT_MAX_LENGTH].rstrip() + "…"
 
 
 def _to_list_item(article: Article, saved_words_count: int | None = None) -> ArticleListItem:
@@ -187,7 +187,7 @@ def delete(
     article = get_article_for_user(db, user, article_id)
     if article is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
-    # Cascades to article_analyses and article_vocabulary only â€” vocabulary_items (no FK to
+    # Cascades to article_analyses and article_vocabulary only — vocabulary_items (no FK to
     # articles) are untouched. See docs/blueprint.md section 7's deletion policy.
     delete_article(db, article)
 
@@ -261,14 +261,15 @@ def get_vocabulary_occurrences(
     user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db),
 ) -> list[VocabularyOccurrenceSummary]:
-    """Used to highlight words already in the user's vocabulary while reading â€” kept
-    separate from /analysis, which is cached per-article-version independent of any user."""
+    """The article's saved words, used to highlight them while reading and by the word
+    panel's "Saved" toggle — kept separate from /analysis, which is cached
+    per-article-version independent of any user."""
     article = get_article_for_user(db, user, article_id)
     if article is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
 
-    occurrences = list_occurrences_for_article(db, article.id)
-    return [VocabularyOccurrenceSummary.model_validate(occurrence) for occurrence in occurrences]
+    rows = occurrence_summaries_for_article(db, article.id)
+    return [VocabularyOccurrenceSummary(**row._asdict()) for row in rows]
 
 
 @router.post("/{article_id}/translate", response_model=TranslateResponse)

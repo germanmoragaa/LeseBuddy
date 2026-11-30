@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -212,7 +212,7 @@ function renderVocabulary(initialEntry = '/app/vocabulary') {
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/app/vocabulary" element={<Vocabulary />} />
-          <Route path="/app/reader/new" element={<div>Add text</div>} />
+          <Route path="/app/reader" element={<div>Reading library</div>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -235,14 +235,30 @@ describe('Vocabulary page', () => {
     expect(screen.getByText('to get used to')).toBeInTheDocument()
   })
 
-  it('shows an empty state with a call to action when nothing is saved yet', async () => {
+  it('has no add-text button in the page header', async () => {
+    vi.stubGlobal('fetch', mockFetch())
+    renderVocabulary()
+
+    const heading = await screen.findByRole('heading', { name: 'My vocabulary' })
+    expect(screen.queryByRole('button', { name: /Add a text/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Add a text/ })).not.toBeInTheDocument()
+    // The header is just the title block now.
+    expect(within(heading.closest('header')!).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('shows an empty state whose call to action opens the library', async () => {
     vi.stubGlobal('fetch', mockFetch({ items: [] }))
     renderVocabulary()
 
     expect(
       await screen.findByText(/haven't saved any words yet/),
     ).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: /Add a text/ }).length).toBeGreaterThan(0)
+    const cta = screen.getByRole('link', { name: 'Open your library' })
+    expect(cta).toHaveAttribute('href', '/app/reader')
+
+    fireEvent.click(cta)
+
+    expect(await screen.findByText('Reading library')).toBeInTheDocument()
   })
 
   it('filters the list as the user types a search query', async () => {

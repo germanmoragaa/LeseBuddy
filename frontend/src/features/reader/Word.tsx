@@ -44,6 +44,9 @@ export const Word = forwardRef<HTMLButtonElement, WordProps>(function Word(
       onMouseEnter={onMouseEnter}
       onClick={onClick}
       onKeyDown={onKeyDown}
+      // The selection tint hides the saved highlight while a word is open in the panel, so
+      // the saved state is also exposed here (tests and styling hooks read it).
+      data-saved={isSaved ? 'true' : undefined}
       className={`-mx-0.5 rounded-[3px] px-0.5 underline decoration-dotted decoration-1 underline-offset-2 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action ${tone}`}
     >
       {children}

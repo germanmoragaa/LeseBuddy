@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Plus, Search } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Library, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 
 import { Button } from '../../components/Button'
 import { Card } from '../../components/Card'
@@ -20,6 +20,11 @@ const POS_FILTER_OPTIONS = [
 ]
 
 const PAGE_SIZE = 20
+
+// The empty state's call to action is a real link (it navigates), styled like the primary
+// Button - same local-className pattern as Welcome.tsx.
+const libraryLinkClassName =
+  'inline-flex min-h-[42px] items-center justify-center gap-2 rounded-sm border border-transparent bg-brand px-4 text-[13px] font-bold text-white shadow-[0_5px_16px_rgb(36_76_59_/_0.15)] transition hover:-translate-y-px hover:bg-brand-dark focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action'
 
 interface AddToDeckPanelProps {
   selectedIds: string[]
@@ -100,7 +105,6 @@ function AddToDeckPanel({ selectedIds, onDone }: AddToDeckPanelProps) {
 }
 
 export function Vocabulary() {
-  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedId = searchParams.get('item')
 
@@ -172,20 +176,15 @@ export function Vocabulary() {
 
   return (
     <div>
-      <div className="mb-7 flex flex-col items-start justify-between gap-5 sm:flex-row sm:items-end">
-        <div>
-          <span className="block text-[11px] font-bold uppercase tracking-wide text-muted">
-            Your collection
-          </span>
-          <h1 className="my-1.5 text-[33px] tracking-tight">My vocabulary</h1>
-          <p className="m-0 text-[13px] text-muted">
-            Your personal collection of German words and expressions.
-          </p>
-        </div>
-        <Button onClick={() => navigate('/app/reader/new')}>
-          <Plus size={18} aria-hidden="true" /> Add a text
-        </Button>
-      </div>
+      <header className="mb-7">
+        <span className="block text-[11px] font-bold uppercase tracking-wide text-muted">
+          Your collection
+        </span>
+        <h1 className="my-1.5 text-[33px] tracking-tight">My vocabulary</h1>
+        <p className="m-0 text-[13px] text-muted">
+          Your personal collection of German words and expressions.
+        </p>
+      </header>
 
       <div className="mb-4 flex min-h-[68px] flex-wrap items-center gap-2 rounded-md bg-brand px-5 py-3 text-[11px] text-[#c5d8ce]">
         <strong className="text-[26px] text-white">{total}</strong>
@@ -279,9 +278,9 @@ export function Vocabulary() {
             <p className="text-sm text-muted">
               You haven't saved any words yet. Read a text and tap a word to save it here.
             </p>
-            <Button onClick={() => navigate('/app/reader/new')}>
-              <Plus size={18} aria-hidden="true" /> Add a text
-            </Button>
+            <Link to="/app/reader" className={libraryLinkClassName}>
+              <Library size={18} aria-hidden="true" /> Open your library
+            </Link>
           </div>
         )}
         {listQuery.data && items.length === 0 && !isUnfiltered && (

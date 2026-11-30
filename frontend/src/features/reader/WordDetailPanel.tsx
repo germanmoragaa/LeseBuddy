@@ -1,16 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bookmark, BookmarkCheck, Languages, Loader2, Plus, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Bookmark, Languages, Loader2, Plus, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { Button } from '../../components/Button'
+import { Dialog } from '../../components/Dialog'
 import { SongCover } from '../../components/SongCover'
-import { Toast } from '../../components/Toast'
+import type { ToastAction } from '../../components/Toast'
 import {
   ApiError,
   getDictionaryEntry,
   getVocabularyItem,
   isApiErrorDetail,
+  removeVocabularyFromArticle,
   saveVocabularyItem,
   translateSelection,
 } from '../../lib/api'
@@ -39,7 +41,9 @@ interface WordDetailPanelProps {
   tokens: Token[]
   selection: TokenSelectionRange
   separableVerbs: SeparableVerb[]
-  savedItemId: string | null
+  // The selected span's saved word in this article, with the counts the "Saved" toggle
+  // decides from; null when this span isn't saved.
+  savedWord: SavedWord | null
   // Songs only: offered as a one-click deck while songDeckId is null.
   song?: SongMetadata | null
   songDeckId?: string | null
@@ -47,8 +51,40 @@ interface WordDetailPanelProps {
   savedWordsCount?: number
   translationDisabled: boolean
   onTranslationUnavailable: () => void
+  // The article's saved words changed (saved, removed, or restored by Undo): refresh them.
   onSaved: () => void
+  // Shown by the Reader, so a toast (and its Undo) outlives this panel being closed.
+  onToast: (toast: ReaderToast) => void
   onClose: () => void
+}
+
+export interface SavedWord {
+  itemId: string
+  // Across every article, this one included.
+  totalOccurrences: number
+  occurrencesInArticle: number
+  reviewCount: number
+}
+
+export interface ReaderToast {
+  message: string
+  action?: ToastAction
+  durationMs?: number
+}
+
+// Long enough to notice and reach the Undo button.
+const UNDO_TOAST_MS = 8000
+
+// "Saved" as an active toggle: a filled mint pill that turns into a removal hint on hover or
+// keyboard focus. Local className (not a Button variant override), see CLAUDE.md.
+const savedToggleClassName =
+  'group inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-sm border border-surface-mint-strong bg-surface-mint px-4 text-[13px] font-bold text-brand transition hover:border-danger/40 hover:bg-surface-coral hover:text-danger focus-visible:border-danger/40 focus-visible:bg-surface-coral focus-visible:text-danger focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action disabled:pointer-events-none disabled:opacity-60'
+
+const dangerButtonClassName =
+  'inline-flex min-h-[42px] items-center justify-center gap-2 rounded-sm border border-transparent bg-danger px-4 text-[13px] font-bold text-white transition hover:-translate-y-px focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger disabled:pointer-events-none disabled:opacity-50'
+
+function plural(count: number, one: string, many: string) {
+  return `${count} ${count === 1 ? one : many}`
 }
 
 // Error codes the translate endpoint can return where re-trying on every subsequent word
@@ -71,21 +107,24 @@ export function WordDetailPanel({
   tokens,
   selection,
   separableVerbs,
-  savedItemId,
+  savedWord,
   song = null,
   songDeckId = null,
   savedWordsCount = 0,
   translationDisabled,
   onTranslationUnavailable,
   onSaved,
+  onToast,
   onClose,
 }: WordDetailPanelProps) {
   const queryClient = useQueryClient()
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const [sentenceTranslation, setSentenceTranslation] = useState<string | null>(null)
   const [savedItem, setSavedItem] = useState<{ id: string } | null>(
-    savedItemId ? { id: savedItemId } : null,
+    savedWord ? { id: savedWord.itemId } : null,
   )
+  const [confirmingRemoval, setConfirmingRemoval] = useState(false)
+  const removeHintId = useId()
   const [translationPending, setTranslationPending] = useState(false)
   const isSong = articleKind === 'song'
   const contextNoun = isSong ? 'line' : 'sentence'
@@ -93,8 +132,6 @@ export function WordDetailPanel({
   const [pendingDeckIds, setPendingDeckIds] = useState<string[]>(() => readLastUsedDeckIds())
   // The song deck is preselected for every new word unless unchecked for this one.
   const [songDeckUnchecked, setSongDeckUnchecked] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
-  const dismissToast = useCallback(() => setToast(null), [])
 
   // Move focus into the panel on open. Returning focus to the word that triggered it is the
   // caller's responsibility (Reader.tsx's onClose) — this component doesn't know which
@@ -185,12 +222,87 @@ export function WordDetailPanel({
       writeLastUsedDeckIds(pendingWithSongDeck.filter((id) => id !== linkedSongDeckId))
       // Saving a word creates its flashcard (see backend/app/services/vocabulary_service.py),
       // so due-card counts/lists elsewhere in the app need to refresh too.
-      queryClient.invalidateQueries({ queryKey: ['reviews'] })
-      queryClient.invalidateQueries({ queryKey: ['decks'] })
-      queryClient.invalidateQueries({ queryKey: ['analytics'] })
+      invalidateVocabularyQueries()
       onSaved()
     },
   })
+
+  // Everything a saved word shows up in: the vocabulary page, due cards, deck counts, the
+  // library's "N words saved", and the dashboard numbers.
+  function invalidateVocabularyQueries() {
+    for (const queryKey of [
+      ['vocabulary'],
+      ['vocabulary-item'],
+      ['reviews'],
+      ['decks'],
+      ['articles'],
+      ['analytics'],
+    ]) {
+      queryClient.invalidateQueries({ queryKey })
+    }
+  }
+
+  // The removal counts are only trusted once they describe the item this panel shows (right
+  // after a save, the Reader's occurrence list may still be refetching).
+  const savedWordStats = savedItem && savedWord?.itemId === savedItem.id ? savedWord : null
+  const isLastOccurrence =
+    savedWordStats !== null &&
+    savedWordStats.totalOccurrences <= savedWordStats.occurrencesInArticle
+  const needsRemovalConfirmation = isLastOccurrence && savedWordStats!.reviewCount > 0
+
+  const removeMutation = useMutation({
+    mutationFn: ({ itemId }: { itemId: string; deckIds: string[] }) =>
+      removeVocabularyFromArticle(itemId, articleId),
+    onSuccess: (result, { deckIds }) => {
+      setSavedItem(null)
+      setTranslationPending(false)
+      setConfirmingRemoval(false)
+      // Back to the defaults a never-saved word starts with.
+      setPendingDeckIds(readLastUsedDeckIds())
+      setSongDeckUnchecked(false)
+      invalidateVocabularyQueries()
+      onSaved()
+      if (result.item_deleted) {
+        onToast({
+          message: 'Removed from vocabulary',
+          durationMs: UNDO_TOAST_MS,
+          action: { label: 'Undo', onClick: () => undoRemoval(deckIds) },
+        })
+      } else {
+        const place = isSong ? 'song' : 'text'
+        const elsewhere = plural(result.remaining_articles, 'other text', 'other texts')
+        onToast({ message: `Removed from this ${place} (still saved from ${elsewhere})` })
+      }
+    },
+    onError: () => setConfirmingRemoval(false),
+  })
+
+  // Re-saves the same selection into the same decks. A plain promise, not a mutation hook:
+  // the toast lives in the Reader, so Undo can run after this panel has been closed.
+  function undoRemoval(deckIds: string[]) {
+    saveVocabularyItem(articleId, start, end, deckIds)
+      .then((result) => {
+        setSavedItem({ id: result.item.id })
+        invalidateVocabularyQueries()
+        onSaved()
+      })
+      .catch(() => {
+        onToast({ message: "Couldn't undo. Tap the word to save it again." })
+      })
+  }
+
+  function removeSavedWord() {
+    if (!savedItem) return
+    removeMutation.mutate({ itemId: savedItem.id, deckIds: savedItemQuery.data?.deck_ids ?? [] })
+  }
+
+  function handleSavedToggle() {
+    if (needsRemovalConfirmation) {
+      setConfirmingRemoval(true)
+      return
+    }
+    removeSavedWord()
+  }
 
   // Before saving, membership is just local, pending selection; once saved, the picker
   // reflects (and edits) the item's real deck membership immediately rather than waiting
@@ -226,8 +338,10 @@ export function WordDetailPanel({
         if (savedItem && !result.created) {
           addItemsToDeckMutation.mutate({ deckId: result.deck.id, vocabularyItemIds: [savedItem.id] })
         }
-        const words = `${result.added_count} word${result.added_count === 1 ? '' : 's'}`
-        setToast(result.created ? `Deck created · ${words} added` : 'Song deck selected')
+        const words = plural(result.added_count, 'word', 'words')
+        onToast({
+          message: result.created ? `Deck created · ${words} added` : 'Song deck selected',
+        })
       },
     })
   }
@@ -516,9 +630,41 @@ export function WordDetailPanel({
 
           {savedItem ? (
             <>
-              <Button className="w-full" disabled>
-                <BookmarkCheck size={16} aria-hidden="true" /> Saved
-              </Button>
+              {/* A toggle, not a disabled "done" button: pressing it removes the word from
+                  this article's saved words. The name stays "Saved" (the hover/focus label
+                  is a visual hint only); the description says what pressing does. */}
+              <button
+                type="button"
+                aria-pressed="true"
+                aria-label="Saved"
+                aria-describedby={removeHintId}
+                onClick={handleSavedToggle}
+                disabled={removeMutation.isPending || savedWordStats === null}
+                className={savedToggleClassName}
+              >
+                <Bookmark size={16} aria-hidden="true" className="fill-current" />
+                {removeMutation.isPending ? (
+                  <span>Removing…</span>
+                ) : (
+                  <>
+                    <span className="group-hover:hidden group-focus-visible:hidden">Saved</span>
+                    <span
+                      aria-hidden="true"
+                      className="hidden group-hover:inline group-focus-visible:inline"
+                    >
+                      Remove from saved
+                    </span>
+                  </>
+                )}
+              </button>
+              <span id={removeHintId} className="sr-only">
+                Press to remove it from this {isSong ? 'song' : 'text'}'s saved words.
+              </span>
+              {removeMutation.isError && (
+                <p className="mt-2 text-center text-[11px] text-danger" role="alert">
+                  Couldn't remove this word. It's still saved — please try again.
+                </p>
+              )}
               {translationPending && (
                 <p className="mt-2 text-center text-[11px] text-muted" role="status">
                   Saved without a translation — the translation service didn't respond. You can
@@ -536,6 +682,7 @@ export function WordDetailPanel({
             <>
               <Button
                 className="w-full"
+                aria-pressed="false"
                 onClick={() => saveMutation.mutate()}
                 disabled={saveMutation.isPending || selectionError !== null}
               >
@@ -552,7 +699,34 @@ export function WordDetailPanel({
           )}
         </div>
       </aside>
-      {toast && <Toast message={toast} onDismiss={dismissToast} />}
+      {confirmingRemoval && savedWordStats && (
+        <Dialog
+          title={`Remove "${savedItemQuery.data?.lemma ?? surfaceText}"?`}
+          onClose={() => setConfirmingRemoval(false)}
+          actions={
+            <>
+              <Button
+                variant="secondary"
+                data-autofocus
+                onClick={() => setConfirmingRemoval(false)}
+              >
+                Cancel
+              </Button>
+              <button
+                type="button"
+                onClick={removeSavedWord}
+                disabled={removeMutation.isPending}
+                className={dangerButtonClassName}
+              >
+                {removeMutation.isPending ? 'Removing…' : 'Remove'}
+              </button>
+            </>
+          }
+        >
+          You've reviewed it {plural(savedWordStats.reviewCount, 'time', 'times')}; its flashcard
+          progress will be lost.
+        </Dialog>
+      )}
     </div>
   )
 }

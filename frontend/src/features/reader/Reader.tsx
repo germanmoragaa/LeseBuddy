@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Home as HomeIcon, Pencil, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 
 import { Button } from '../../components/Button'
+import { Toast } from '../../components/Toast'
 import {
   getArticle,
   getArticleAnalysis,
@@ -20,6 +21,7 @@ import { SongHeader } from './SongHeader'
 import { useDeleteArticle } from './useDeleteArticle'
 import { useTokenSelection } from './useTokenSelection'
 import { WordDetailPanel } from './WordDetailPanel'
+import type { ReaderToast, SavedWord } from './WordDetailPanel'
 
 // Stable references so useMemo dependents below don't re-run every render just because
 // `data` is still undefined (a fresh `?? []` literal would be a new array each time).
@@ -153,15 +155,29 @@ export function Reader() {
     [occurrences],
   )
 
-  const savedItemId = useMemo(() => {
+  // The selected span's saved word, with what the panel's "Saved" toggle needs to choose how
+  // to remove it (still saved elsewhere? reviewed?).
+  const savedWord = useMemo<SavedWord | null>(() => {
     if (!selection) return null
     const start = tokens[selection.startTokenIndex].start
     const end = tokens[selection.endTokenIndex].end
     const match = occurrences.find(
       (occurrence) => occurrence.start_offset === start && occurrence.end_offset === end,
     )
-    return match?.vocabulary_item_id ?? null
+    if (!match) return null
+    return {
+      itemId: match.vocabulary_item_id,
+      totalOccurrences: match.total_occurrences,
+      occurrencesInArticle: occurrences.filter(
+        (occurrence) => occurrence.vocabulary_item_id === match.vocabulary_item_id,
+      ).length,
+      reviewCount: match.review_count,
+    }
   }, [selection, tokens, occurrences])
+
+  // Owned here, not by the word panel, so a toast (and its Undo) survives closing the panel.
+  const [toast, setToast] = useState<ReaderToast | null>(null)
+  const dismissToast = useCallback(() => setToast(null), [])
 
   function closePanel() {
     const returnFocusIndex = activeTokenIndex
@@ -330,17 +346,26 @@ export function Reader() {
               tokens={tokens}
               selection={selection}
               separableVerbs={analysisQuery.data.separable_verbs}
-              savedItemId={savedItemId}
+              savedWord={savedWord}
               song={article.song}
               songDeckId={article.song_deck_id ?? null}
               savedWordsCount={savedWordsCount}
               translationDisabled={translationDisabled}
               onTranslationUnavailable={() => setTranslationDisabled(true)}
               onSaved={() => vocabularyOccurrencesQuery.refetch()}
+              onToast={setToast}
               onClose={closePanel}
             />
           )}
         </div>
+      )}
+      {toast && (
+        <Toast
+          message={toast.message}
+          action={toast.action}
+          durationMs={toast.durationMs}
+          onDismiss={dismissToast}
+        />
       )}
     </div>
   )

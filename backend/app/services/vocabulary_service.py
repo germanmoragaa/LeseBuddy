@@ -1,11 +1,20 @@
 import uuid
 from datetime import UTC, datetime
+from typing import NamedTuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
-from app.models import Article, ArticleVocabulary, DeckItem, Flashcard, User, VocabularyItem
+from app.models import (
+    Article,
+    ArticleVocabulary,
+    DeckItem,
+    Flashcard,
+    ReviewLog,
+    User,
+    VocabularyItem,
+)
 from app.services.analysis_service import get_or_create_analysis
 from app.services.deck_service import add_item_to_decks
 from app.services.dictionary_service import dictionary_meanings, resolve_dictionary_entry
@@ -445,15 +454,6 @@ def get_occurrences(db: Session, vocabulary_item_id) -> list[ArticleVocabulary]:
     )
 
 
-def list_occurrences_for_article(db: Session, article_id) -> list[ArticleVocabulary]:
-    """Used to highlight words already in the user's vocabulary while reading. Deliberately
-    not part of /analysis, which is cached per-article-version independent of any user —
-    see docs/decisions/0004-translations-and-dictionary.md."""
-    return list(
-        db.scalars(select(ArticleVocabulary).where(ArticleVocabulary.article_id == article_id))
-    )
-
-
 def patch_item(db: Session, item: VocabularyItem, updates: dict) -> VocabularyItem:
     """`meanings` is deduplicated (first occurrence wins, so the user's order is kept);
     `example_occurrence_id` must be one of this item's own occurrences, or None to fall back
@@ -489,3 +489,100 @@ def patch_occurrence(
 def delete_item(db: Session, item: VocabularyItem) -> None:
     db.delete(item)
     db.commit()
+
+
+# The same table under a second name, for counting an item's occurrences in every article
+# from inside a query over one article's occurrences.
+OtherOccurrence = aliased(ArticleVocabulary)
+
+
+class OccurrenceSummaryRow(NamedTuple):
+    start_offset: int
+    end_offset: int
+    vocabulary_item_id: uuid.UUID
+    total_occurrences: int
+    review_count: int
+
+
+def occurrence_summaries_for_article(db: Session, article_id) -> list[OccurrenceSummaryRow]:
+    """The article's saved words, for highlighting them while reading. Deliberately not part
+    of /analysis, which is cached per-article-version independent of any user - see
+    docs/decisions/0004-translations-and-dictionary.md.
+
+    Each row also carries its item's occurrence count across every article and its
+    flashcard's review count, so the Reader can tell "saved elsewhere too" and "has review
+    history" apart without a request per word. Correlated subqueries in one SELECT: one
+    query however many words the article has."""
+    total_occurrences = (
+        select(func.count())
+        .select_from(OtherOccurrence)
+        .where(OtherOccurrence.vocabulary_item_id == ArticleVocabulary.vocabulary_item_id)
+        .correlate(ArticleVocabulary)
+        .scalar_subquery()
+    )
+    # review_logs, not Flashcard.repetitions: "again" resets repetitions to 0, and the
+    # question here is "has the user put work into this card at all".
+    review_count = (
+        select(func.count(ReviewLog.id))
+        .join(Flashcard, Flashcard.id == ReviewLog.flashcard_id)
+        .where(Flashcard.vocabulary_item_id == ArticleVocabulary.vocabulary_item_id)
+        .correlate(ArticleVocabulary)
+        .scalar_subquery()
+    )
+    rows = db.execute(
+        select(
+            ArticleVocabulary.start_offset,
+            ArticleVocabulary.end_offset,
+            ArticleVocabulary.vocabulary_item_id,
+            total_occurrences,
+            review_count,
+        ).where(ArticleVocabulary.article_id == article_id)
+    )
+    return [OccurrenceSummaryRow(*row) for row in rows]
+
+
+class NotSavedInArticleError(Exception):
+    """Raised when the item has no occurrence in the given article."""
+
+
+class OccurrenceRemoval(NamedTuple):
+    item_deleted: bool
+    remaining_occurrences: int
+    remaining_articles: int
+
+
+def remove_item_from_article(
+    db: Session, item: VocabularyItem, article_id: uuid.UUID
+) -> OccurrenceRemoval:
+    """Deletes every occurrence of `item` in the article; if none are left anywhere, deletes
+    the item too (its flashcard and deck memberships cascade; review_logs keep their rows
+    with flashcard_id NULL). One transaction.
+
+    Raises NotSavedInArticleError when the item isn't saved in that article, so a stale
+    click can never delete an item through an article it has nothing to do with."""
+    removed = db.execute(
+        delete(ArticleVocabulary)
+        .where(
+            ArticleVocabulary.vocabulary_item_id == item.id,
+            ArticleVocabulary.article_id == article_id,
+        )
+        .returning(ArticleVocabulary.id)
+    ).all()
+    if not removed:
+        db.rollback()
+        raise NotSavedInArticleError
+
+    remaining, remaining_articles = db.execute(
+        select(func.count(), func.count(func.distinct(ArticleVocabulary.article_id))).where(
+            ArticleVocabulary.vocabulary_item_id == item.id
+        )
+    ).one()
+    item_deleted = remaining == 0
+    if item_deleted:
+        db.delete(item)
+    else:
+        # The bulk DELETE bypasses the ORM: refresh so a SET NULL'd example_occurrence_id
+        # (the database's own ON DELETE) is what the session sees.
+        db.expire(item)
+    db.commit()
+    return OccurrenceRemoval(item_deleted, remaining, remaining_articles)

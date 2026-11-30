@@ -186,6 +186,18 @@ class TestListArticles:
         # No reading-time estimate: word_count / wpm is meaningless for song lyrics.
         assert not any("reading" in key or "minutes" in key for key in item)
 
+    def test_long_excerpt_is_cut_with_a_real_ellipsis(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        client.post("/api/v1/articles", json={"original_text": "Wort " * 100})
+
+        excerpt = client.get("/api/v1/articles").json()["items"][0]["excerpt"]
+
+        # One U+2026 character, never a mis-decoded "â€¦".
+        assert excerpt.endswith("Wort…")
+        assert "â" not in excerpt
+
     def test_paginates_results(self, client: TestClient, db_session: Session) -> None:
         _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
         for index in range(3):

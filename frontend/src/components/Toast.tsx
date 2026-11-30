@@ -3,13 +3,27 @@ import { useEffect } from 'react'
 
 const TOAST_MS = 4000
 
-// A single, self-dismissing confirmation ("Deleted Nachtlicht."). Announced politely to
-// screen readers; the caller owns the message state and clears it via onDismiss.
-export function Toast({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+export interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
+interface ToastProps {
+  message: string
+  onDismiss: () => void
+  // e.g. "Undo". Clicking it runs onClick, then dismisses the toast.
+  action?: ToastAction
+  durationMs?: number
+}
+
+// A single, self-dismissing confirmation ("Deleted Nachtlicht."), optionally with one action
+// (Undo). Announced politely to screen readers; the caller owns the message state and clears
+// it via onDismiss.
+export function Toast({ message, onDismiss, action, durationMs = TOAST_MS }: ToastProps) {
   useEffect(() => {
-    const timeout = setTimeout(onDismiss, TOAST_MS)
+    const timeout = setTimeout(onDismiss, durationMs)
     return () => clearTimeout(timeout)
-  }, [message, onDismiss])
+  }, [message, onDismiss, durationMs])
 
   return (
     <div
@@ -18,6 +32,18 @@ export function Toast({ message, onDismiss }: { message: string; onDismiss: () =
     >
       <Check size={15} aria-hidden="true" className="text-accent" />
       <span>{message}</span>
+      {action && (
+        <button
+          type="button"
+          onClick={() => {
+            action.onClick()
+            onDismiss()
+          }}
+          className="rounded-sm px-1.5 py-0.5 font-bold text-accent underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          {action.label}
+        </button>
+      )}
       <button
         type="button"
         onClick={onDismiss}

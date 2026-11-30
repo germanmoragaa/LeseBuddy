@@ -1,13 +1,14 @@
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from factories import make_user
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models import ArticleVocabulary, DictionaryEntry, VocabularyItem
+from app.models import ArticleVocabulary, DictionaryEntry, Flashcard, ReviewLog, VocabularyItem
 from app.scripts.import_dictionary import import_dictionary
 from app.services import vocabulary_service
 
@@ -311,6 +312,211 @@ class TestGetEditDeleteVocabulary:
         assert client.get(f"/api/v1/vocabulary/{item_id}").status_code == 404
         assert client.patch(f"/api/v1/vocabulary/{item_id}", json={"notes": "x"}).status_code == 404
         assert client.delete(f"/api/v1/vocabulary/{item_id}").status_code == 404
+
+
+def _token_spans(client: TestClient, article_id: str, text: str) -> list[tuple[int, int]]:
+    analysis = client.get(f"/api/v1/articles/{article_id}/analysis").json()
+    return [(t["start"], t["end"]) for t in analysis["tokens"] if t["text"] == text]
+
+
+def _remove(client: TestClient, item_id: str, article_id: str):
+    return client.delete(
+        f"/api/v1/vocabulary/{item_id}/occurrences", params={"article_id": article_id}
+    )
+
+
+def _flashcard_for(db_session: Session, item_id: str) -> Flashcard | None:
+    return db_session.scalars(
+        select(Flashcard).where(Flashcard.vocabulary_item_id == uuid.UUID(item_id))
+    ).one_or_none()
+
+
+class TestRemoveFromArticle:
+    """DELETE /api/v1/vocabulary/{item_id}/occurrences?article_id= (the Reader's toggle)."""
+
+    def test_last_occurrence_deletes_item_and_card_but_keeps_review_logs(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article_id = _create_article(client, "Der Hund schläft.")
+        item_id = _save(client, article_id, *_token_span(client, article_id, "Hund")).json()[
+            "item"
+        ]["id"]
+        flashcard = _flashcard_for(db_session, item_id)
+        review = client.post(
+            "/api/v1/reviews", json={"flashcard_id": str(flashcard.id), "rating": "good"}
+        )
+        assert review.status_code == 201
+
+        response = _remove(client, item_id, article_id)
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "item_deleted": True,
+            "remaining_occurrences": 0,
+            "remaining_articles": 0,
+        }
+        db_session.expire_all()
+        assert client.get(f"/api/v1/vocabulary/{item_id}").status_code == 404
+        assert _flashcard_for(db_session, item_id) is None
+        log = db_session.scalars(select(ReviewLog)).one()
+        assert log.flashcard_id is None
+        assert log.lemma == "Hund"
+
+    def test_other_occurrences_keep_the_item(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        first = _create_article(client, "Der Hund schläft.")
+        second = _create_article(client, "Ein Hund bellt.")
+        item_id = _save(client, first, *_token_span(client, first, "Hund")).json()["item"]["id"]
+        _save(client, second, *_token_span(client, second, "Hund"))
+
+        response = _remove(client, item_id, first)
+
+        assert response.json() == {
+            "item_deleted": False,
+            "remaining_occurrences": 1,
+            "remaining_articles": 1,
+        }
+        detail = client.get(f"/api/v1/vocabulary/{item_id}").json()
+        assert [o["article_id"] for o in detail["occurrences"]] == [second]
+        assert _flashcard_for(db_session, item_id) is not None
+        assert client.get(f"/api/v1/articles/{first}/vocabulary-occurrences").json() == []
+
+    def test_counts_remaining_articles_not_just_occurrences(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        first = _create_article(client, "Der Hund schläft.")
+        other = _create_article(client, "Der Hund bellt. Der Hund schläft.")
+        item_id = _save(client, first, *_token_span(client, first, "Hund")).json()["item"]["id"]
+        for span in _token_spans(client, other, "Hund"):
+            _save(client, other, *span)
+
+        response = _remove(client, item_id, first)
+
+        assert response.json() == {
+            "item_deleted": False,
+            "remaining_occurrences": 2,
+            "remaining_articles": 1,
+        }
+
+    def test_removes_every_occurrence_in_that_article(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article_id = _create_article(client, "Der Hund bellt. Der Hund schläft.")
+        spans = _token_spans(client, article_id, "Hund")
+        assert len(spans) == 2
+        item_ids = {_save(client, article_id, *span).json()["item"]["id"] for span in spans}
+        assert len(item_ids) == 1
+        (item_id,) = item_ids
+
+        response = _remove(client, item_id, article_id)
+
+        assert response.json() == {
+            "item_deleted": True,
+            "remaining_occurrences": 0,
+            "remaining_articles": 0,
+        }
+        assert db_session.query(ArticleVocabulary).count() == 0
+
+    def test_item_moves_its_example_off_a_removed_occurrence(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        first = _create_article(client, "Der Hund schläft.")
+        second = _create_article(client, "Ein Hund bellt.")
+        saved = _save(client, first, *_token_span(client, first, "Hund")).json()
+        item_id = saved["item"]["id"]
+        _save(client, second, *_token_span(client, second, "Hund"))
+        client.patch(
+            f"/api/v1/vocabulary/{item_id}", json={"example_occurrence_id": saved["occurrence_id"]}
+        )
+
+        _remove(client, item_id, first)
+
+        # The pinned example pointed at the removed occurrence: the FK nulls it, and the
+        # item stays readable (falls back to its first remaining occurrence).
+        detail = client.get(f"/api/v1/vocabulary/{item_id}")
+        assert detail.status_code == 200
+        assert detail.json()["example_occurrence_id"] is None
+
+    def test_other_users_item_or_article_gets_404(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        alex_article = _create_article(client, "Der Hund schläft.")
+        item_id = _save(client, alex_article, *_token_span(client, alex_article, "Hund")).json()[
+            "item"
+        ]["id"]
+        client.post("/api/v1/auth/logout")
+
+        _login_as(client, db_session, username="bailey_jones", email="bailey@example.com")
+        bailey_article = _create_article(client, "Der Hund bellt.")
+        bailey_item = _save(
+            client, bailey_article, *_token_span(client, bailey_article, "Hund")
+        ).json()["item"]["id"]
+
+        assert _remove(client, item_id, alex_article).status_code == 404
+        assert _remove(client, bailey_item, alex_article).status_code == 404
+        assert db_session.query(ArticleVocabulary).count() == 2
+
+    def test_item_not_saved_in_that_article_gets_404_and_is_kept(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        saved_in = _create_article(client, "Der Hund schläft.")
+        unrelated = _create_article(client, "Das Buch liegt da.")
+        item_id = _save(client, saved_in, *_token_span(client, saved_in, "Hund")).json()["item"][
+            "id"
+        ]
+
+        response = _remove(client, item_id, unrelated)
+
+        assert response.status_code == 404
+        assert response.json()["detail"]["code"] == "not_saved_in_article"
+        assert client.get(f"/api/v1/vocabulary/{item_id}").status_code == 200
+
+    def test_requires_article_id(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article_id = _create_article(client, "Der Hund schläft.")
+        item_id = _save(client, article_id, *_token_span(client, article_id, "Hund")).json()[
+            "item"
+        ]["id"]
+
+        assert client.delete(f"/api/v1/vocabulary/{item_id}/occurrences").status_code == 422
+
+
+class TestOccurrenceSummaries:
+    """GET /articles/{id}/vocabulary-occurrences: what the Reader's toggle decides from."""
+
+    def test_reports_total_occurrences_and_review_count(
+        self, client: TestClient, db_session: Session, dictionary: None
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        first = _create_article(client, "Der Hund schläft. Das Buch liegt da.")
+        second = _create_article(client, "Ein Hund bellt.")
+        hund_id = _save(client, first, *_token_span(client, first, "Hund")).json()["item"]["id"]
+        buch_id = _save(client, first, *_token_span(client, first, "Buch")).json()["item"]["id"]
+        _save(client, second, *_token_span(client, second, "Hund"))
+        hund_card = _flashcard_for(db_session, hund_id)
+        for rating in ("again", "good"):
+            client.post(
+                "/api/v1/reviews", json={"flashcard_id": str(hund_card.id), "rating": rating}
+            )
+
+        rows = client.get(f"/api/v1/articles/{first}/vocabulary-occurrences").json()
+
+        by_item = {row["vocabulary_item_id"]: row for row in rows}
+        assert by_item[hund_id]["total_occurrences"] == 2
+        # Counted from review_logs: "again" reset repetitions, it still counts as a review.
+        assert by_item[hund_id]["review_count"] == 2
+        assert by_item[buch_id]["total_occurrences"] == 1
+        assert by_item[buch_id]["review_count"] == 0
 
 
 class TestArticleDeletionPolicy:

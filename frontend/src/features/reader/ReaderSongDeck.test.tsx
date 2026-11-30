@@ -56,6 +56,8 @@ const HIER_OCCURRENCE: VocabularyOccurrenceSummary = {
   vocabulary_item_id: 'vocab-hier',
   start_offset: 12,
   end_offset: 16,
+  total_occurrences: 1,
+  review_count: 0,
 }
 
 function makeDeck(partial: Partial<Deck> & Pick<Deck, 'id' | 'name'>): Deck {
@@ -190,6 +192,8 @@ function mockFetch(options: MockOptions = {}) {
         vocabulary_item_id: itemId,
         start_offset: body.start,
         end_offset: body.end,
+        total_occurrences: 1,
+        review_count: 0,
       })
       return Promise.resolve(
         jsonResponse(

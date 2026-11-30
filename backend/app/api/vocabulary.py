@@ -10,6 +10,7 @@ from app.models import User
 from app.schemas.vocabulary import (
     OccurrencePatchRequest,
     OccurrenceRead,
+    OccurrenceRemovalResponse,
     VocabularyItemDetail,
     VocabularyItemListItem,
     VocabularyListResponse,
@@ -25,6 +26,7 @@ from app.services.translation_service import RETRYABLE_TRANSLATION_ERRORS
 from app.services.vocabulary_service import (
     MACHINE,
     InvalidExampleOccurrenceError,
+    NotSavedInArticleError,
     delete_item,
     get_item_for_user,
     get_occurrence_for_user,
@@ -32,6 +34,7 @@ from app.services.vocabulary_service import (
     list_items_for_user,
     patch_item,
     patch_occurrence,
+    remove_item_from_article,
     retry_occurrence_translation,
     save_occurrence,
 )
@@ -196,3 +199,33 @@ def delete_vocabulary_item(
             status_code=status.HTTP_404_NOT_FOUND, detail="Vocabulary item not found"
         )
     delete_item(db, item)
+
+
+@router.delete("/{item_id}/occurrences", response_model=OccurrenceRemovalResponse)
+def remove_from_article(
+    item_id: uuid.UUID,
+    article_id: uuid.UUID = Query(...),
+    user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+) -> OccurrenceRemovalResponse:
+    """The Reader's "Saved" toggle: removes the word from this article's saved words (every
+    occurrence of it there). When that was its last occurrence anywhere, the item, its
+    flashcard and its deck memberships go too; review_logs stay, with flashcard_id NULL."""
+    item = get_item_for_user(db, user, item_id)
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Vocabulary item not found"
+        )
+    if get_article_for_user(db, user, article_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
+    try:
+        removal = remove_item_from_article(db, item, article_id)
+    except NotSavedInArticleError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "not_saved_in_article",
+                "message": "This word isn't saved from this article.",
+            },
+        ) from None
+    return OccurrenceRemovalResponse(**removal._asdict())

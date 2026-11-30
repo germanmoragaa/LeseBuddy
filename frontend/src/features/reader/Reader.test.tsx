@@ -59,6 +59,14 @@ const TOKENS: Token[] = [
 
 const NACHT_START = 32
 const NACHT_END = 37
+// "Nacht" saved from this text only, never reviewed.
+const NACHT_OCCURRENCE: VocabularyOccurrenceSummary = {
+  start_offset: NACHT_START,
+  end_offset: NACHT_END,
+  vocabulary_item_id: 'vocab-item-1',
+  total_occurrences: 1,
+  review_count: 0,
+}
 
 const ANALYSIS: ArticleAnalysis = {
   analysis_version: 1,
@@ -678,7 +686,7 @@ describe('Reader', () => {
         'fetch',
         mockFetch({
           occurrences: [
-            { start_offset: NACHT_START, end_offset: NACHT_END, vocabulary_item_id: 'vocab-item-1' },
+            NACHT_OCCURRENCE,
           ],
         }),
       )
@@ -695,7 +703,7 @@ describe('Reader', () => {
         'fetch',
         mockFetch({
           occurrences: [
-            { start_offset: NACHT_START, end_offset: NACHT_END, vocabulary_item_id: 'vocab-item-1' },
+            NACHT_OCCURRENCE,
           ],
         }),
       )
@@ -780,7 +788,7 @@ describe('Reader', () => {
       const fetchMock = mockFetch({
         decks: [DECK_FOOD],
         occurrences: [
-          { start_offset: NACHT_START, end_offset: NACHT_END, vocabulary_item_id: 'vocab-item-1' },
+          NACHT_OCCURRENCE,
         ],
       })
       vi.stubGlobal('fetch', fetchMock)

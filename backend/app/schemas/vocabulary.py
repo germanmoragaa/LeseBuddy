@@ -98,8 +98,26 @@ class OccurrencePatchRequest(BaseModel):
 
 
 class VocabularyOccurrenceSummary(BaseModel):
+    """One saved word in an article (GET /articles/{id}/vocabulary-occurrences). The extra
+    counts let the Reader's "Saved" toggle decide how to remove it: quietly when the word is
+    still saved elsewhere, with undo when nothing is lost, with a confirmation when the card
+    has review history."""
+
     model_config = ConfigDict(from_attributes=True)
 
     start_offset: int
     end_offset: int
     vocabulary_item_id: UUID
+    # The item's occurrences across every article, this one included.
+    total_occurrences: int
+    # Reviews logged for the item's flashcard (0 for a card never reviewed).
+    review_count: int
+
+
+class OccurrenceRemovalResponse(BaseModel):
+    # True when that was the last occurrence, so the item and its flashcard are gone too.
+    item_deleted: bool
+    # The item's occurrences left in other articles (0 when item_deleted).
+    remaining_occurrences: int
+    # How many other articles those are ("still saved from 2 other texts").
+    remaining_articles: int

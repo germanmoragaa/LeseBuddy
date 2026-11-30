@@ -31,6 +31,7 @@ import type { GeniusSong, SongCreatePayload, SongSearchResponse } from '../types
 import type { TranslatePayload, TranslateResult } from '../types/translation'
 import type {
   OccurrencePatchPayload,
+  OccurrenceRemovalResponse,
   VocabularyItem,
   VocabularyItemDetail,
   VocabularyListResponse,
@@ -368,6 +369,18 @@ export function retryOccurrenceTranslation(occurrenceId: string): Promise<Vocabu
 
 export function deleteVocabularyItem(itemId: string): Promise<void> {
   return apiDelete<void>(`/vocabulary/${itemId}`)
+}
+
+// Removes the word from one article's saved words; the backend deletes the whole item when
+// that was its last occurrence.
+export function removeVocabularyFromArticle(
+  itemId: string,
+  articleId: string,
+): Promise<OccurrenceRemovalResponse> {
+  const query = new URLSearchParams({ article_id: articleId })
+  return apiDelete<OccurrenceRemovalResponse>(
+    `/vocabulary/${itemId}/occurrences?${query.toString()}`,
+  )
 }
 
 export function getDueCards(limit = 20, deckId?: string): Promise<DueFlashcardsResponse> {

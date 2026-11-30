@@ -74,6 +74,19 @@ export interface VocabularyOccurrenceSummary {
   start_offset: number
   end_offset: number
   vocabulary_item_id: string
+  // The item's occurrences across every article, this one included.
+  total_occurrences: number
+  // Reviews logged for the item's flashcard.
+  review_count: number
+}
+
+// DELETE /vocabulary/{id}/occurrences?article_id= (the Reader's "Saved" toggle).
+export interface OccurrenceRemovalResponse {
+  // That was the last occurrence: the item and its flashcard are gone too.
+  item_deleted: boolean
+  remaining_occurrences: number
+  // How many other articles still have it.
+  remaining_articles: number
 }
 
 export interface VocabularyPatchPayload {

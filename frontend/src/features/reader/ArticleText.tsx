@@ -70,12 +70,16 @@ interface ArticleTextProps {
   activeTokenIndex: number
   selection: TokenSelectionRange | null
   savedTokenIndices: Set<number>
+  // A line briefly highlighted after jumping to it from the saved-words panel.
+  highlightedTokenIndices?: Set<number> | null
   wordRefs: MutableRefObject<Record<number, HTMLButtonElement | null>>
   onWordClick: (tokenIndex: number, options: { shiftKey: boolean }) => void
   onWordMouseDown: (tokenIndex: number, options: { shiftKey: boolean }) => void
   onWordMouseEnter: (tokenIndex: number) => void
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
 }
+
+const HIGHLIGHT_CLASS = 'bg-accent-soft transition-colors'
 
 export function ArticleText({
   originalText,
@@ -85,6 +89,7 @@ export function ArticleText({
   activeTokenIndex,
   selection,
   savedTokenIndices,
+  highlightedTokenIndices = null,
   wordRefs,
   onWordClick,
   onWordMouseDown,
@@ -100,10 +105,14 @@ export function ArticleText({
       {tokens.map((token, index) => {
         const text = codePointIndex.slice(originalText, token.start, token.end)
         const isWord = !token.is_punct && !token.is_space
+        const isHighlighted = highlightedTokenIndices?.has(index) ?? false
+        const highlight = isHighlighted
+          ? { className: HIGHLIGHT_CLASS, 'data-highlighted': 'true' }
+          : {}
 
         if (!isWord) {
           return (
-            <span key={index}>
+            <span key={index} {...highlight}>
               {text}
               {token.whitespace_after}
             </span>
@@ -116,7 +125,7 @@ export function ArticleText({
           index <= selection.endTokenIndex
 
         return (
-          <span key={index}>
+          <span key={index} {...highlight}>
             <TokenWord
               ref={(element) => {
                 wordRefs.current[index] = element

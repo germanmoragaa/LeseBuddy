@@ -73,6 +73,10 @@ rules:
   `song={null}` means a text article, which keeps the "LESE PAUSE" tile.
 - Song list excerpts skip section lines and join lyric lines with " / " (`api/articles.py`'s
   `_excerpt`).
+- Vocabulary per song: `GET /vocabulary` filters by `article_id`/`artist` with `EXISTS`
+  subqueries (never a join that duplicates rows); `GET /vocabulary/sources` (declared before
+  `/{item_id}`) feeds the filter menus. My vocabulary keeps `?song=`/`?artist=` in the URL;
+  link there with `features/vocabulary/vocabularyLinks.ts`'s `vocabularyForArticlePath`.
 
 ## Stack
 
@@ -195,8 +199,17 @@ future work:
   UTF-16. The frontend converts once per article via `src/lib/textOffsets.ts`'s
   `CodePointIndex`; nothing may call `.slice()`/`.substring()` on `original_text` with a raw
   backend offset directly. `unicodedata.normalize("NFC", ...)` happens in exactly one place,
-  `app/services/article_service.py`'s `create_article` — don't add a second normalization call
-  site.
+  `app/services/article_service.py`'s `normalize_article_text` (used by `create_article` and by
+  text editing) — don't add a second normalization call site.
+- Editing a saved text/lyrics (`PATCH /articles/{id}/text`, dry run `.../text/preview`) goes
+  through `app/services/text_edit_service.py`: same cleanup/NFC/size rules as create,
+  optimistic concurrency on `updated_at` (409 `article_text_conflict`; `open_article` must keep
+  not bumping it), and saved occurrences re-anchored by the pure `text_reanchor.reanchor`, then
+  re-validated with `resolve_selection`. Lost occurrences are deleted, never their items. A
+  changed context line clears `context_translation`. Editing never calls DeepL. The frontend
+  sends `updated_at` back verbatim (never through `Date`). The router isn't a data router, so
+  the editor's unsaved-changes guard is `beforeunload` plus the Reader's own buttons
+  (`guarded()`), not `useBlocker`.
 - Apostrophe contractions (`"rauskomm'n"`, `"geht's"`) are expanded in a normalized copy before
   spaCy runs (`app/services/nlp/contractions.py`, pure; ADR 0003's "Update: apostrophe
   contractions"). Every token is mapped back to original offsets. `token.text` stays the

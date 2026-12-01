@@ -58,6 +58,29 @@ The library (`/app/reader`) lists through the same endpoint:
   reported, so a response can't reveal whether an id exists. Saved vocabulary items survive,
   as with a single delete.
 
+**Editing the text after saving:** `PATCH /api/v1/articles/{id}/text {text,
+expected_updated_at}` replaces an article's text (a song's lyrics). A dry run,
+`POST /api/v1/articles/{id}/text/preview`, takes the same body and returns `{kept, moved, lost:
+[{word, line}], context_changed}` without writing anything. The pieces:
+- **Same input rules as create.** Lyrics-page cleanup (songs only), NFC normalization through
+  `article_service.normalize_article_text` (still the only normalization call site), and the
+  50,000-character limit.
+- **Concurrency.** `updated_at` is the token: the client sends back exactly the string it got,
+  and a mismatch is a 409 `article_text_conflict`. The row is locked (`FOR UPDATE`) for the
+  check. `POST /open` doesn't bump `updated_at`, so reading in another tab never looks like an
+  edit.
+- **Re-anchoring.** `app/services/text_reanchor.py` (pure) maps each saved occurrence through
+  a line diff, then a character diff inside changed lines, falling back to the same surface form
+  on the paired line. Survivors are re-validated with `resolve_selection` against the new text's
+  analysis. A changed line/sentence updates `context_line` and clears `context_translation`
+  (the existing retry endpoint fills it; editing never calls DeepL). Occurrences that can't be
+  found are deleted; their vocabulary items always stay.
+- **Analysis.** The stored analysis rows are replaced with the new text's analysis in the same
+  transaction. Decks, flashcards, song metadata and `last_opened_at` are untouched.
+- **Metadata.** Songs saved without Genius (`song.genius_linked == false`) may also change
+  `title`/`artist` in the same request; Genius metadata is read-only (422
+  `metadata_read_only`).
+
 `GET /api/v1/articles/{id}/analysis` returns that article's German NLP analysis — tokens
 (offsets, lemma, part of speech, detected morphology), sentence boundaries, and detected
 separable verbs — computing and storing it on first request and reusing the stored row after
@@ -124,6 +147,15 @@ Saved words are Anki-style cards:
   with the word highlighted, its translation, and the song attribution.
 - Saving calls DeepL (cached and rate-limited). A DeepL failure never blocks a save; the missing
   translation can be retried later.
+
+Vocabulary per song:
+- `GET /api/v1/vocabulary` also filters by `article_id` and `artist` (case-insensitive match on
+  `songs.primary_artist`), combinable with `search`, `pos` and `deck_id`. Both are `EXISTS`
+  subqueries over the item's occurrences, so an item saved several times is still one row.
+- `GET /api/v1/vocabulary/sources` returns the articles the user saved words from and those
+  songs' artists, each with a distinct-word count, in one `GROUPING SETS` query.
+- My vocabulary keeps these filters in the URL (`?song=<article id>&artist=<name>`). The
+  library's "N words saved" chip and the Reader's "Words from this song/text" panel link there.
 
 Full reasoning (why DeepL + Wiktionary over an LLM, the cache-key design, quota protection, the
 dictionary dataset choice and its known limitations, source labeling, license/attribution, the

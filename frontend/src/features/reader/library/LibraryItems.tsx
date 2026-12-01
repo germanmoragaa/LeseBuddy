@@ -5,6 +5,7 @@ import { Link } from 'react-router'
 import { Badge } from '../../../components/Badge'
 import { SongCover } from '../../../components/SongCover'
 import type { ArticleListItem } from '../../../types/article'
+import { vocabularyForArticlePath } from '../../vocabulary/vocabularyLinks'
 import { ItemActionsMenu } from './ItemActionsMenu'
 import { activityLabel, itemLabel, itemSubtitle, itemTitle, savedWordsLabel } from './libraryFormat'
 
@@ -86,14 +87,40 @@ function SelectCheckbox({
   )
 }
 
-function SavedWords({ count }: { count: number | null | undefined }) {
+/**
+ * "N words saved". Outside selection mode it links to My vocabulary filtered by this item,
+ * so it's rendered as a sibling of the item's own link (never nested inside it); in
+ * selection mode it's a plain badge inside the checkbox label.
+ */
+function SavedWords({
+  article,
+  asLink,
+  className = '',
+}: {
+  article: ArticleListItem
+  asLink: boolean
+  className?: string
+}) {
+  const count = article.saved_words_count
   if (!count) return null
-  return <Badge tone="yellow">{savedWordsLabel(count)}</Badge>
+  if (!asLink) return <Badge tone="yellow">{savedWordsLabel(count)}</Badge>
+  return (
+    <Link
+      to={vocabularyForArticlePath(article.id)}
+      aria-label={`${savedWordsLabel(count)} from ${itemTitle(article)}: show in My vocabulary`}
+      className={`relative z-10 inline-flex rounded-[6px] ${focusRing} hover:brightness-95 ${className}`}
+    >
+      <Badge tone="yellow">{savedWordsLabel(count)}</Badge>
+    </Link>
+  )
 }
 
 export function LibraryCard(props: LibraryItemProps) {
   const { article, selectionMode, selected } = props
   const checkboxId = `library-select-${article.id}`
+  // Outside selection mode the chip is a link of its own: it sits under the item's link
+  // (a sibling, overlaid on the card's bottom row) instead of inside it.
+  const chipAsLink = !selectionMode && !!article.saved_words_count
 
   return (
     <li className="group relative">
@@ -121,12 +148,25 @@ export function LibraryCard(props: LibraryItemProps) {
           <span className="mt-0.5 block truncate text-[11px] text-muted">
             {itemSubtitle(article)}
           </span>
-          <span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <SavedWords count={article.saved_words_count} />
-            <span className="text-[10px] text-muted">{activityLabel(article)}</span>
+          {/* One line (the activity label truncates), so the chip link drawn over the
+              placeholder below always lands exactly on it. */}
+          <span className="mt-2 flex items-center gap-x-2">
+            {chipAsLink ? (
+              <span aria-hidden="true" className="invisible shrink-0">
+                <Badge tone="yellow">{savedWordsLabel(article.saved_words_count!)}</Badge>
+              </span>
+            ) : (
+              <SavedWords article={article} asLink={false} />
+            )}
+            <span className="min-w-0 truncate text-[10px] text-muted">
+              {activityLabel(article)}
+            </span>
           </span>
         </div>
       </ItemSurface>
+      {chipAsLink && (
+        <SavedWords article={article} asLink className="absolute bottom-3 left-2.5" />
+      )}
 
       {selectionMode ? (
         <SelectCheckbox
@@ -190,10 +230,13 @@ export function LibraryRow(props: LibraryItemProps) {
           )}
         </span>
         <span className="hidden flex-col items-end gap-1 md:flex">
-          <SavedWords count={article.saved_words_count} />
+          {selectionMode && <SavedWords article={article} asLink={false} />}
           <span className="text-[10px] text-muted">{activityLabel(article)}</span>
         </span>
       </ItemSurface>
+      {!selectionMode && (
+        <SavedWords article={article} asLink className="hidden shrink-0 md:inline-flex" />
+      )}
       {!selectionMode && (
         <ItemActionsMenu
           title={itemTitle(article)}

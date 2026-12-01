@@ -4,6 +4,8 @@ import type {
   Article,
   ArticleCreatePayload,
   ArticleListResponse,
+  ArticleTextImpact,
+  ArticleTextUpdatePayload,
   ArticleUpdatePayload,
 } from '../types/article'
 import type {
@@ -39,6 +41,7 @@ import type {
   VocabularyOccurrenceSummary,
   VocabularyPatchPayload,
   VocabularySaveResponse,
+  VocabularySourcesResponse,
 } from '../types/vocabulary'
 
 const API_BASE_PATH = '/api/v1'
@@ -277,6 +280,22 @@ export function updateArticle(
   return apiPatch<Article>(`/articles/${articleId}`, payload)
 }
 
+// Both re-run the NLP analysis on the new text (spaCy), so they get the analysis budget.
+// A 409 {code: "article_text_conflict"} means the article changed since it was loaded.
+export function previewArticleText(
+  articleId: string,
+  payload: ArticleTextUpdatePayload,
+): Promise<ArticleTextImpact> {
+  return apiPost<ArticleTextImpact>(`/articles/${articleId}/text/preview`, payload, ANALYSIS_TIMEOUT_MS)
+}
+
+export function updateArticleText(
+  articleId: string,
+  payload: ArticleTextUpdatePayload,
+): Promise<Article> {
+  return apiPatch<Article>(`/articles/${articleId}/text`, payload, ANALYSIS_TIMEOUT_MS)
+}
+
 export function deleteArticle(articleId: string): Promise<void> {
   return apiDelete<void>(`/articles/${articleId}`)
 }
@@ -327,6 +346,10 @@ export interface ListVocabularyParams {
   search?: string
   pos?: string
   deckId?: string
+  // Words saved from this article (song or text).
+  articleId?: string
+  // Words saved from any song by this primary artist (case-insensitive).
+  artist?: string
   page?: number
   pageSize?: number
 }
@@ -336,10 +359,16 @@ export function listVocabulary(params: ListVocabularyParams = {}): Promise<Vocab
   if (params.search) query.set('search', params.search)
   if (params.pos) query.set('pos', params.pos)
   if (params.deckId) query.set('deck_id', params.deckId)
+  if (params.articleId) query.set('article_id', params.articleId)
+  if (params.artist) query.set('artist', params.artist)
   if (params.page) query.set('page', String(params.page))
   if (params.pageSize) query.set('page_size', String(params.pageSize))
   const queryString = query.toString()
   return apiFetch<VocabularyListResponse>(`/vocabulary${queryString ? `?${queryString}` : ''}`)
+}
+
+export function getVocabularySources(): Promise<VocabularySourcesResponse> {
+  return apiFetch<VocabularySourcesResponse>('/vocabulary/sources')
 }
 
 export function getVocabularyItem(itemId: string): Promise<VocabularyItemDetail> {

@@ -193,7 +193,14 @@ describe('ReaderLibrary', () => {
         'true',
       )
       expect(within(songLink).getByText('Die Erfundenen · 2021')).toBeInTheDocument()
-      expect(within(songLink).getByText('3 words saved')).toBeInTheDocument()
+      // The chip is its own link to My vocabulary filtered by this song (a sibling of the
+      // card's link, never inside it).
+      const chipLink = screen.getByRole('link', {
+        name: '3 words saved from Nachtlicht: show in My vocabulary',
+      })
+      expect(chipLink).toHaveAttribute('href', '/app/vocabulary?song=song-1')
+      expect(chipLink).toHaveTextContent('3 words saved')
+      expect(songLink.contains(chipLink)).toBe(false)
       // Reading progress was removed from the library.
       expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
       expect(within(songLink).getByRole('img')).toHaveAttribute(

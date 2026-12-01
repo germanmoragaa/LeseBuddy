@@ -3,12 +3,19 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from factories import make_user
+from factories import make_song, make_user
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models import ArticleVocabulary, DictionaryEntry, Flashcard, ReviewLog, VocabularyItem
+from app.models import (
+    ArticleVocabulary,
+    DictionaryEntry,
+    Flashcard,
+    ReviewLog,
+    User,
+    VocabularyItem,
+)
 from app.scripts.import_dictionary import import_dictionary
 from app.services import vocabulary_service
 
@@ -571,3 +578,136 @@ class TestPluralSnapshotNounsOnly:
         item = _save(client, article_id, start, end).json()["item"]
 
         assert item["grammar_metadata"]["plural"] == "Häuser"
+
+
+class TestSongAndArtistFilters:
+    """Invented lyric-style lines only (CLAUDE.md)."""
+
+    @pytest.fixture
+    def library(self, client: TestClient, db_session: Session) -> dict[str, str]:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        user = db_session.scalar(select(User).where(User.username == "alex_morgan"))
+        nachtlicht = make_song(
+            db_session,
+            user,
+            title="Nachtlicht",
+            primary_artist="Die Erfundenen",
+            genius_song_id=1,
+            lyrics="Ich lauf durch die Nacht\nDie Stadt ist noch wach\nUnd ich lauf allein",
+        )
+        morgenrot = make_song(
+            db_session,
+            user,
+            title="Morgenrot",
+            primary_artist="die erfundenen",
+            genius_song_id=2,
+            lyrics="Die Stadt erwacht im Licht\nIch lauf nach Haus",
+        )
+        tanz = make_song(
+            db_session,
+            user,
+            title="Tanzfläche",
+            primary_artist="Andere Band",
+            genius_song_id=3,
+            lyrics="Wir tanzen bis zum Morgen",
+        )
+        text_id = _create_article(client, "Der Hund schläft.")
+        ids = {
+            "nachtlicht": str(nachtlicht.id),
+            "morgenrot": str(morgenrot.id),
+            "tanz": str(tanz.id),
+            "text": text_id,
+        }
+
+        def save(article: str, word: str, nth: int = 0) -> str:
+            tokens = client.get(f"/api/v1/articles/{ids[article]}/analysis").json()["tokens"]
+            token = [t for t in tokens if t["text"] == word][nth]
+            response = _save(client, ids[article], token["start"], token["end"])
+            assert response.status_code == 201
+            return response.json()["item"]["id"]
+
+        ids["Nacht"] = save("nachtlicht", "Nacht")
+        ids["Stadt"] = save("nachtlicht", "Stadt")
+        # The same word twice in one song, and again in another song by the same artist:
+        # still one item, never a duplicate row.
+        ids["lauf"] = save("nachtlicht", "lauf", 0)
+        assert save("nachtlicht", "lauf", 1) == ids["lauf"]
+        assert save("morgenrot", "lauf") == ids["lauf"]
+        assert save("morgenrot", "Stadt") == ids["Stadt"]
+        ids["Licht"] = save("morgenrot", "Licht")
+        ids["tanzen"] = save("tanz", "tanzen")
+        ids["Hund"] = save("text", "Hund")
+        return ids
+
+    def _ids(self, client: TestClient, **params: str) -> list[str]:
+        body = client.get("/api/v1/vocabulary", params={"page_size": 100, **params}).json()
+        ids = [item["id"] for item in body["items"]]
+        assert body["total"] == len(ids)
+        assert len(ids) == len(set(ids)), "duplicate rows"
+        return ids
+
+    def test_filters_by_article(self, client: TestClient, library: dict[str, str]) -> None:
+        ids = self._ids(client, article_id=library["nachtlicht"])
+
+        assert sorted(ids) == sorted([library["Nacht"], library["Stadt"], library["lauf"]])
+
+    def test_filters_by_artist_case_insensitively(
+        self, client: TestClient, library: dict[str, str]
+    ) -> None:
+        ids = self._ids(client, artist="  DIE ERFUNDENEN ")
+
+        assert sorted(ids) == sorted(
+            [library["Nacht"], library["Stadt"], library["lauf"], library["Licht"]]
+        )
+
+    def test_combines_with_search_deck_and_each_other(
+        self, client: TestClient, library: dict[str, str]
+    ) -> None:
+        deck = client.post("/api/v1/decks", json={"name": "Licht und Nacht"}).json()
+        client.post(
+            f"/api/v1/decks/{deck['id']}/items",
+            json={"vocabulary_item_ids": [library["Licht"], library["Nacht"], library["Hund"]]},
+        )
+
+        assert self._ids(client, artist="die erfundenen", search="sta") == [library["Stadt"]]
+        assert sorted(self._ids(client, artist="die erfundenen", deck_id=deck["id"])) == sorted(
+            [library["Licht"], library["Nacht"]]
+        )
+        assert self._ids(
+            client, article_id=library["morgenrot"], artist="Die Erfundenen", deck_id=deck["id"]
+        ) == [library["Licht"]]
+        assert self._ids(client, article_id=library["tanz"], artist="Die Erfundenen") == []
+
+    def test_unknown_article_or_artist_matches_nothing(
+        self, client: TestClient, library: dict[str, str]
+    ) -> None:
+        assert self._ids(client, article_id=str(uuid.uuid4())) == []
+        assert self._ids(client, artist="Niemand") == []
+
+    def test_sources_counts(self, client: TestClient, library: dict[str, str]) -> None:
+        body = client.get("/api/v1/vocabulary/sources").json()
+
+        by_id = {source["article_id"]: source for source in body["sources"]}
+        assert {
+            key: by_id[library[key]]["saved_words_count"]
+            for key in ("nachtlicht", "morgenrot", "tanz", "text")
+        } == {"nachtlicht": 3, "morgenrot": 3, "tanz": 1, "text": 1}
+        assert by_id[library["text"]]["song"] is None
+        assert by_id[library["text"]]["kind"] == "text"
+        song = by_id[library["nachtlicht"]]["song"]
+        assert song["primary_artist"] == "Die Erfundenen"
+        assert song["cover_thumbnail_url"] is not None
+        # Distinct words per artist (Stadt and lauf are in both songs), both spellings merged.
+        artists = {
+            artist["name"].lower(): artist["saved_words_count"] for artist in body["artists"]
+        }
+        assert artists == {"die erfundenen": 4, "andere band": 1}
+
+    def test_sources_are_only_the_users_own(
+        self, client: TestClient, db_session: Session, library: dict[str, str]
+    ) -> None:
+        client.post("/api/v1/auth/logout")
+        _login_as(client, db_session, username="bailey_jones", email="bailey@example.com")
+
+        assert client.get("/api/v1/vocabulary/sources").json() == {"sources": [], "artists": []}
+        assert self._ids(client, article_id=library["nachtlicht"]) == []

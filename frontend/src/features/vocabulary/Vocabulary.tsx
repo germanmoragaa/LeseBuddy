@@ -6,8 +6,10 @@ import { Link, useSearchParams } from 'react-router'
 import { Button } from '../../components/Button'
 import { Card } from '../../components/Card'
 import { SongCover } from '../../components/SongCover'
-import { listVocabulary } from '../../lib/api'
+import { getVocabularySources, listVocabulary } from '../../lib/api'
 import { useAddItemsToDeck, useCreateDeck, useDecks } from '../decks/deckHooks'
+import { ArtistFilter, FilterChip, SongFilterMenu } from './SourceFilters'
+import { sourceTitle } from './vocabularyLinks'
 import { VocabularyDetailDrawer } from './VocabularyDetailDrawer'
 
 const POS_FILTER_OPTIONS = [
@@ -107,6 +109,10 @@ function AddToDeckPanel({ selectedIds, onDone }: AddToDeckPanelProps) {
 export function Vocabulary() {
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedId = searchParams.get('item')
+  // Song/artist filters live in the URL (?song=<article id>&artist=<name>) so a filtered
+  // view survives a reload and can be linked to (Reader, library cards).
+  const songFilter = searchParams.get('song') || null
+  const artistFilter = searchParams.get('artist') || null
 
   const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
@@ -132,21 +138,41 @@ export function Vocabulary() {
   }, [searchInput])
 
   const listQuery = useQuery({
-    queryKey: ['vocabulary', search, pos, deckId, page],
+    queryKey: ['vocabulary', search, pos, deckId, songFilter, artistFilter, page],
     queryFn: () =>
       listVocabulary({
         search: search || undefined,
         pos: pos || undefined,
         deckId: deckId || undefined,
+        articleId: songFilter ?? undefined,
+        artist: artistFilter ?? undefined,
         page,
         pageSize: PAGE_SIZE,
       }),
   })
 
+  // Under ['vocabulary', ...] so every invalidation of the list refreshes the counts too.
+  const sourcesQuery = useQuery({
+    queryKey: ['vocabulary', 'sources'],
+    queryFn: getVocabularySources,
+  })
+  const sources = sourcesQuery.data?.sources ?? []
+  const artists = sourcesQuery.data?.artists ?? []
+  const selectedSource = sources.find((source) => source.article_id === songFilter) ?? null
+
   const items = listQuery.data?.items ?? []
   const total = listQuery.data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
-  const isUnfiltered = !search && !pos && !deckId
+  const isUnfiltered = !search && !pos && !deckId && !songFilter && !artistFilter
+
+  function setUrlFilter(key: 'song' | 'artist', value: string | null) {
+    const next = new URLSearchParams(searchParams)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    setSearchParams(next)
+    setPage(1)
+    clearSelection()
+  }
 
   function openDrawer(id: string) {
     const next = new URLSearchParams(searchParams)
@@ -242,7 +268,32 @@ export function Vocabulary() {
             </option>
           ))}
         </select>
+        <SongFilterMenu
+          sources={sources}
+          value={songFilter}
+          onChange={(articleId) => setUrlFilter('song', articleId)}
+        />
+        <ArtistFilter
+          artists={artists}
+          value={artistFilter}
+          onChange={(artist) => setUrlFilter('artist', artist)}
+        />
       </div>
+
+      {(songFilter || artistFilter) && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          {songFilter && (
+            <FilterChip
+              label={selectedSource ? sourceTitle(selectedSource) : 'a removed song or text'}
+              coverSong={selectedSource ? selectedSource.song : undefined}
+              onClear={() => setUrlFilter('song', null)}
+            />
+          )}
+          {artistFilter && (
+            <FilterChip label={artistFilter} onClear={() => setUrlFilter('artist', null)} />
+          )}
+        </div>
+      )}
 
       {selectedIds.size > 0 && !showAddToDeck && (
         <div className="mb-4 flex items-center gap-3 rounded-md border border-line bg-white px-4 py-2.5">

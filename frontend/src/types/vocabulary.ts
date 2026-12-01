@@ -62,6 +62,33 @@ export interface VocabularyListResponse {
   page_size: number
 }
 
+// GET /vocabulary/sources: what My vocabulary's Song and Artist filters offer.
+export interface VocabularySourceSong {
+  title: string
+  primary_artist: string
+  cover_url: string | null
+  cover_thumbnail_url: string | null
+}
+
+export interface VocabularySource {
+  article_id: string
+  kind: 'text' | 'song'
+  title: string | null
+  // Null for texts.
+  song: VocabularySourceSong | null
+  saved_words_count: number
+}
+
+export interface VocabularyArtist {
+  name: string
+  saved_words_count: number
+}
+
+export interface VocabularySourcesResponse {
+  sources: VocabularySource[]
+  artists: VocabularyArtist[]
+}
+
 export interface VocabularySaveResponse {
   item: VocabularyItem
   already_saved: boolean

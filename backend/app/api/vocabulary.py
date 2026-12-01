@@ -11,12 +11,16 @@ from app.schemas.vocabulary import (
     OccurrencePatchRequest,
     OccurrenceRead,
     OccurrenceRemovalResponse,
+    VocabularyArtist,
     VocabularyItemDetail,
     VocabularyItemListItem,
     VocabularyListResponse,
     VocabularyPatchRequest,
     VocabularySaveRequest,
     VocabularySaveResponse,
+    VocabularySource,
+    VocabularySourceSong,
+    VocabularySourcesResponse,
 )
 from app.services.article_service import get_article_for_user
 from app.services.deck_service import get_deck_for_user
@@ -37,6 +41,7 @@ from app.services.vocabulary_service import (
     remove_item_from_article,
     retry_occurrence_translation,
     save_occurrence,
+    vocabulary_sources_for_user,
 )
 
 router = APIRouter(prefix="/api/v1/vocabulary", tags=["vocabulary"])
@@ -74,22 +79,65 @@ def list_vocabulary(
     search: str | None = Query(default=None),
     pos: str | None = Query(default=None),
     deck_id: uuid.UUID | None = Query(default=None),
+    article_id: uuid.UUID | None = Query(default=None),
+    artist: str | None = Query(default=None, max_length=255),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db),
 ) -> VocabularyListResponse:
+    """`article_id`: words saved from that song/text. `artist`: words saved from any song by
+    that primary artist (case-insensitive). Both combine with search/pos/deck_id. An unknown
+    or deleted article just matches nothing, so an old filter link never errors."""
     if deck_id is not None and get_deck_for_user(db, user, deck_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deck not found")
 
     items, total = list_items_for_user(
-        db, user, search=search, part_of_speech=pos, deck_id=deck_id, page=page, page_size=page_size
+        db,
+        user,
+        search=search,
+        part_of_speech=pos,
+        deck_id=deck_id,
+        article_id=article_id,
+        artist=artist,
+        page=page,
+        page_size=page_size,
     )
     return VocabularyListResponse(
         items=[VocabularyItemListItem.model_validate(item) for item in items],
         total=total,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.get("/sources", response_model=VocabularySourcesResponse)
+def list_vocabulary_sources(
+    user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+) -> VocabularySourcesResponse:
+    """The songs/texts and artists the user saved words from, with counts (filter menus).
+    Declared before /{item_id} so "sources" is never parsed as an item id."""
+    sources, artists = vocabulary_sources_for_user(db, user)
+    return VocabularySourcesResponse(
+        sources=[
+            VocabularySource(
+                article_id=source.article_id,
+                kind=source.kind,
+                title=source.title,
+                song=VocabularySourceSong(
+                    title=source.song_title,
+                    primary_artist=source.artist,
+                    cover_url=source.cover_url,
+                    cover_thumbnail_url=source.cover_thumbnail_url,
+                )
+                if source.song_title is not None and source.artist is not None
+                else None,
+                saved_words_count=source.saved_words_count,
+            )
+            for source in sources
+        ],
+        artists=[VocabularyArtist(**artist._asdict()) for artist in artists],
     )
 
 

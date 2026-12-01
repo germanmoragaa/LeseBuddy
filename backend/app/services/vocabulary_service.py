@@ -2,7 +2,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import NamedTuple
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, exists, func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -12,6 +12,7 @@ from app.models import (
     DeckItem,
     Flashcard,
     ReviewLog,
+    Song,
     User,
     VocabularyItem,
 )
@@ -406,10 +407,30 @@ def list_items_for_user(
     search: str | None = None,
     part_of_speech: str | None = None,
     deck_id: uuid.UUID | None = None,
+    article_id: uuid.UUID | None = None,
+    artist: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[VocabularyItem], int]:
+    """All filters combine (AND). The article/artist filters are EXISTS subqueries over the
+    item's occurrences, so an item saved several times from one song is still one row."""
     query = select(VocabularyItem).where(VocabularyItem.user_id == user.id)
+    if article_id is not None:
+        query = query.where(
+            exists().where(
+                ArticleVocabulary.vocabulary_item_id == VocabularyItem.id,
+                ArticleVocabulary.article_id == article_id,
+            )
+        )
+    artist_key = (artist or "").strip().lower()
+    if artist_key:
+        query = query.where(
+            exists().where(
+                ArticleVocabulary.vocabulary_item_id == VocabularyItem.id,
+                Song.article_id == ArticleVocabulary.article_id,
+                func.lower(Song.primary_artist) == artist_key,
+            )
+        )
     if deck_id is not None:
         query = query.where(
             VocabularyItem.id.in_(
@@ -586,3 +607,70 @@ def remove_item_from_article(
         db.expire(item)
     db.commit()
     return OccurrenceRemoval(item_deleted, remaining, remaining_articles)
+
+
+class VocabularySourceRow(NamedTuple):
+    article_id: uuid.UUID
+    kind: str
+    title: str | None
+    song_title: str | None
+    artist: str | None
+    cover_url: str | None
+    cover_thumbnail_url: str | None
+    saved_words_count: int
+
+
+class VocabularyArtistRow(NamedTuple):
+    name: str
+    saved_words_count: int
+
+
+def vocabulary_sources_for_user(
+    db: Session, user: User
+) -> tuple[list[VocabularySourceRow], list[VocabularyArtistRow]]:
+    """The user's articles with at least one saved word, and the artists of those songs,
+    each with its count of distinct saved words - for My vocabulary's filter menus.
+
+    One query: GROUPING SETS aggregate per article and per (case-insensitive) artist at
+    once. Per-artist counts are distinct items, not the sum of the songs' counts: a word
+    saved from two songs by the same artist counts once."""
+    artist_key = func.lower(Song.primary_artist)
+    article_columns = (
+        Article.id,
+        Article.kind,
+        Article.title,
+        Song.title,
+        Song.primary_artist,
+        Song.cover_url,
+        Song.cover_thumbnail_url,
+    )
+    rows = db.execute(
+        select(
+            *article_columns,
+            artist_key,
+            # Any spelling of the artist's name; used by the per-artist rows.
+            func.min(Song.primary_artist),
+            func.count(func.distinct(ArticleVocabulary.vocabulary_item_id)),
+            # 1 when Article.id isn't grouped in this row, i.e. a per-artist row.
+            func.grouping(Article.id),
+        )
+        .join(ArticleVocabulary, ArticleVocabulary.article_id == Article.id)
+        .outerjoin(Song, Song.article_id == Article.id)
+        .where(Article.user_id == user.id)
+        .group_by(func.grouping_sets(tuple_(*article_columns), tuple_(artist_key)))
+    ).all()
+
+    sources: list[VocabularySourceRow] = []
+    artists: list[VocabularyArtistRow] = []
+    for row in rows:
+        *article_values, key, artist_name, count, is_artist_row = row
+        if is_artist_row:
+            # Texts have no artist: their row in the artist set is the NULL group.
+            if key is not None:
+                artists.append(VocabularyArtistRow(artist_name, count))
+            continue
+        sources.append(VocabularySourceRow(*article_values, count))
+
+    sources.sort(key=lambda source: (source.song_title or source.title or "").casefold())
+    artists.sort(key=lambda artist: artist.name.casefold())
+    return sources, artists

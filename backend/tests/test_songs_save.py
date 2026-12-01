@@ -66,6 +66,7 @@ class TestSaveSong:
             "cover_url": "https://images.example.test/nachtlicht-1000x1000.jpg",
             "cover_thumbnail_url": "https://images.example.test/nachtlicht-300x300.jpg",
             "genius_url": "https://genius.example.test/die-erfundenen-nachtlicht",
+            "genius_linked": True,
         }
         song = db_session.scalar(select(Song).where(Song.user_id == user.id))
         assert song is not None

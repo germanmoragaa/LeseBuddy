@@ -3,7 +3,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Literal, NamedTuple
 
-from sqlalchemy import ColumnElement, delete, func, nulls_last, or_, select
+from sqlalchemy import ColumnElement, delete, func, nulls_last, or_, select, update
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from app.models import Article, ArticleVocabulary, Song, User
@@ -43,6 +43,13 @@ def _list_filters(user: User, q: str | None, kind: ArticleKindFilter) -> list[Co
     return filters
 
 
+def normalize_article_text(text: str) -> str:
+    """NFC-normalizes article text. The one normalization call site: creating an article and
+    editing its text both go through here, so every downstream consumer (NLP offsets,
+    re-anchoring saved words) can rely on original_text being in a single canonical form."""
+    return unicodedata.normalize("NFC", text)
+
+
 def create_article(
     db: Session, user: User, data: ArticleCreate, *, song: Song | None = None
 ) -> Article:
@@ -54,9 +61,7 @@ def create_article(
         kind="song" if song is not None else "text",
         title=data.title,
         source_url=data.source_url,
-        # NFC-normalize once, here, so every downstream consumer (NLP offsets, future
-        # diffing) can rely on original_text already being in a single canonical form.
-        original_text=unicodedata.normalize("NFC", data.original_text),
+        original_text=normalize_article_text(data.original_text),
         language=data.language,
     )
     if song is not None:
@@ -160,7 +165,14 @@ def update_article(db: Session, article: Article, title: str) -> Article:
 
 
 def open_article(db: Session, article: Article) -> Article:
-    article.last_opened_at = datetime.now(UTC)
+    # updated_at is the text editor's concurrency token (PATCH /articles/{id}/text): merely
+    # opening an article must not change it, or a Reader opened in another tab would make
+    # every edit look stale. Setting it to itself keeps the column's onupdate from firing.
+    db.execute(
+        update(Article)
+        .where(Article.id == article.id)
+        .values(last_opened_at=datetime.now(UTC), updated_at=Article.updated_at)
+    )
     db.commit()
     db.refresh(article)
     return article

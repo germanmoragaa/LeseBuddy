@@ -16,6 +16,9 @@ export interface SongMetadata {
   cover_url: string | null
   cover_thumbnail_url: string | null
   genius_url: string | null
+  // False for a manually entered song: the editor then lets the user change title/artist.
+  // Optional so older mocks without it read as Genius-linked (read-only).
+  genius_linked?: boolean
 }
 
 export interface ArticleListItem {
@@ -50,6 +53,30 @@ export interface ArticleCreatePayload {
 
 export interface ArticleUpdatePayload {
   title: string
+}
+
+// PATCH /articles/{id}/text and POST /articles/{id}/text/preview.
+export interface ArticleTextUpdatePayload {
+  text: string
+  // The article's updated_at exactly as the API returned it: never re-serialized through
+  // Date (that would drop the microseconds and turn every save into a 409).
+  expected_updated_at: string
+  // Manually entered songs only.
+  title?: string
+  artist?: string
+}
+
+export interface LostWord {
+  word: string
+  line: string
+}
+
+export interface ArticleTextImpact {
+  kept: number
+  moved: number
+  lost: LostWord[]
+  // Lines whose translation is cleared and shows as needing translation.
+  context_changed: number
 }
 
 export interface ArticleKindCounts {

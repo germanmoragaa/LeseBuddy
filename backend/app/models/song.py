@@ -51,6 +51,11 @@ class Song(TimestampMixin, Base):
 
     article: Mapped["Article"] = relationship(back_populates="song")
 
+    @property
+    def genius_linked(self) -> bool:
+        """Metadata from Genius is read-only; a manually entered title/artist can be edited."""
+        return self.genius_song_id is not None
+
     __table_args__ = (
         ForeignKeyConstraint(
             ["article_id", "user_id"],

@@ -121,3 +121,35 @@ class OccurrenceRemovalResponse(BaseModel):
     remaining_occurrences: int
     # How many other articles those are ("still saved from 2 other texts").
     remaining_articles: int
+
+
+class VocabularySourceSong(BaseModel):
+    """Enough of a source song to draw its cover (same shape as a deck's source_song)."""
+
+    title: str
+    primary_artist: str
+    cover_url: str | None
+    cover_thumbnail_url: str | None
+
+
+class VocabularySource(BaseModel):
+    """An article the user saved words from (GET /vocabulary/sources)."""
+
+    article_id: UUID
+    kind: Literal["text", "song"]
+    title: str | None
+    # Null for texts.
+    song: VocabularySourceSong | None
+    # Distinct vocabulary items saved from it.
+    saved_words_count: int
+
+
+class VocabularyArtist(BaseModel):
+    name: str
+    # Distinct vocabulary items saved from any of the artist's songs.
+    saved_words_count: int
+
+
+class VocabularySourcesResponse(BaseModel):
+    sources: list[VocabularySource]
+    artists: list[VocabularyArtist]

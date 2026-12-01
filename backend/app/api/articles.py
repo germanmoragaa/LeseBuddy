@@ -1,4 +1,6 @@
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -16,6 +18,8 @@ from app.schemas.article import (
     ArticleListItem,
     ArticleListResponse,
     ArticleRead,
+    ArticleTextImpact,
+    ArticleTextUpdate,
     ArticleUpdate,
     SongMetadataRead,
 )
@@ -44,6 +48,14 @@ from app.services.deck_service import song_deck_id_for_article
 from app.services.dictionary_service import dictionary_meanings, resolve_dictionary_entry
 from app.services.lyrics import is_context_line
 from app.services.selection import SelectionError, resolve_selection
+from app.services.text_edit_service import (
+    ArticleTextConflictError,
+    ArticleTextEmptyError,
+    ArticleTextTooLongError,
+    MetadataReadOnlyError,
+    apply_text_edit,
+    preview_text_edit,
+)
 from app.services.translation.provider import TranslationProvider
 from app.services.translation_service import RETRYABLE_TRANSLATION_ERRORS, translate_selection
 from app.services.vocabulary_service import occurrence_summaries_for_article
@@ -175,6 +187,74 @@ def update(
     if article is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
     article = update_article(db, article, data.title)
+    return _read_for_user(db, user, article)
+
+
+@contextmanager
+def _text_edit_errors_as_http() -> Iterator[None]:
+    try:
+        yield
+    except ArticleTextConflictError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "article_text_conflict",
+                "message": "This text changed elsewhere. Reload to edit the latest version.",
+            },
+        ) from None
+    except ArticleTextEmptyError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "lyrics_empty",
+                "message": "Nothing is left once lyrics-page leftovers are removed.",
+            },
+        ) from None
+    except ArticleTextTooLongError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "text_too_long", "message": "This text is too long."},
+        ) from None
+    except MetadataReadOnlyError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "metadata_read_only",
+                "message": "Only songs saved without Genius can change their title or artist.",
+            },
+        ) from None
+
+
+@router.post("/{article_id}/text/preview", response_model=ArticleTextImpact)
+def preview_text(
+    article_id: uuid.UUID,
+    data: ArticleTextUpdate,
+    user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+) -> ArticleTextImpact:
+    """Dry run of PATCH /text: which saved words would be kept, moved or lost. Writes
+    nothing and never calls DeepL."""
+    article = get_article_for_user(db, user, article_id)
+    if article is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
+    with _text_edit_errors_as_http():
+        return preview_text_edit(db, article, data)
+
+
+@router.patch("/{article_id}/text", response_model=ArticleRead)
+def update_text(
+    article_id: uuid.UUID,
+    data: ArticleTextUpdate,
+    user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+) -> ArticleRead:
+    """Replaces the article's text (a song's lyrics), re-anchoring saved words onto it, in
+    one transaction. 409 when `expected_updated_at` is stale. Never calls DeepL."""
+    with _text_edit_errors_as_http():
+        result = apply_text_edit(db, user, article_id, data)
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Article not found")
+    article, _impact = result
     return _read_for_user(db, user, article)
 
 

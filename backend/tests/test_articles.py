@@ -469,6 +469,7 @@ EXPECTED_SONG_METADATA = {
     "cover_url": "https://images.genius.com/example-cover.jpg",
     "cover_thumbnail_url": "https://images.genius.com/example-cover-300x300.jpg",
     "genius_url": "https://genius.com/Die-erfundenen-nachtlicht-lyrics",
+    "genius_linked": True,
 }
 
 
@@ -561,6 +562,7 @@ class TestSongMetadataInResponses:
             "cover_url": None,
             "cover_thumbnail_url": None,
             "genius_url": None,
+            "genius_linked": False,
         }
 
     def test_list_query_count_does_not_grow_with_number_of_songs(
@@ -811,3 +813,268 @@ class TestBulkDelete:
         response = client.post("/api/v1/articles/bulk-delete", json={"ids": [str(uuid.uuid4())]})
 
         assert response.status_code == 403
+
+
+# Invented lyric-style lines only (CLAUDE.md).
+EDIT_LYRICS = "[Strophe 1]\nIch lauf durch die Nacht\nDie Stadt ist noch wach\nUnd ich denk an dich"
+
+
+def _token_span(client: TestClient, article_id: str, word: str, nth: int = 0) -> tuple[int, int]:
+    tokens = client.get(f"/api/v1/articles/{article_id}/analysis").json()["tokens"]
+    matches = [token for token in tokens if token["text"] == word]
+    return matches[nth]["start"], matches[nth]["end"]
+
+
+def _save_word(client: TestClient, article_id: str, word: str, nth: int = 0) -> dict:
+    start, end = _token_span(client, article_id, word, nth)
+    response = client.post(
+        "/api/v1/vocabulary", json={"article_id": article_id, "start": start, "end": end}
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _occurrences(db_session: Session, article_id: str) -> dict[str, ArticleVocabulary]:
+    """The article's occurrences, keyed by the text they currently cover."""
+    db_session.expire_all()
+    article = db_session.get(Article, uuid.UUID(article_id))
+    rows = db_session.scalars(
+        select(ArticleVocabulary).where(ArticleVocabulary.article_id == article.id)
+    ).all()
+    return {article.original_text[row.start_offset : row.end_offset]: row for row in rows}
+
+
+class TestEditArticleText:
+    def _song(self, client: TestClient, db_session: Session, **kwargs) -> tuple[User, str]:
+        user = _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article = make_song(db_session, user, lyrics=EDIT_LYRICS, **kwargs)
+        return user, str(article.id)
+
+    def _edit(self, client: TestClient, article_id: str, text: str, **extra):
+        current = client.get(f"/api/v1/articles/{article_id}").json()
+        body = {"text": text, "expected_updated_at": current["updated_at"], **extra}
+        return client.patch(f"/api/v1/articles/{article_id}/text", json=body)
+
+    def test_updated_at_round_trips_with_microseconds(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _user, article_id = self._song(client, db_session)
+        article = db_session.get(Article, uuid.UUID(article_id))
+        article.updated_at = datetime(2026, 3, 4, 5, 6, 7, 123456, tzinfo=UTC)
+        db_session.flush()
+
+        # Sent back exactly as the GET returned it.
+        updated_at = client.get(f"/api/v1/articles/{article_id}").json()["updated_at"]
+        assert "07.123456" in updated_at
+        response = client.patch(
+            f"/api/v1/articles/{article_id}/text",
+            json={"text": EDIT_LYRICS + "\nNeue Zeile", "expected_updated_at": updated_at},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["updated_at"] != updated_at
+
+    def test_stale_updated_at_gets_409(self, client: TestClient, db_session: Session) -> None:
+        _user, article_id = self._song(client, db_session)
+        stale = client.get(f"/api/v1/articles/{article_id}").json()["updated_at"]
+        assert self._edit(client, article_id, EDIT_LYRICS + "\nErste Zeile").status_code == 200
+
+        for method, path in (
+            (client.patch, f"/api/v1/articles/{article_id}/text"),
+            (client.post, f"/api/v1/articles/{article_id}/text/preview"),
+        ):
+            response = method(path, json={"text": "Zweite Fassung", "expected_updated_at": stale})
+            assert response.status_code == 409
+            assert response.json()["detail"]["code"] == "article_text_conflict"
+        current = client.get(f"/api/v1/articles/{article_id}").json()["original_text"]
+        assert current.endswith("Erste Zeile")
+
+    def test_rejects_naive_expected_updated_at(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _user, article_id = self._song(client, db_session)
+
+        response = client.patch(
+            f"/api/v1/articles/{article_id}/text",
+            json={"text": "Neu", "expected_updated_at": "2026-01-01T00:00:00"},
+        )
+
+        assert response.status_code == 422
+
+    def test_opening_does_not_change_updated_at(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _user, article_id = self._song(client, db_session)
+        before = client.get(f"/api/v1/articles/{article_id}").json()["updated_at"]
+
+        opened = client.post(f"/api/v1/articles/{article_id}/open").json()
+
+        assert opened["updated_at"] == before
+        assert opened["last_opened_at"] is not None
+
+    def test_other_user_gets_404(self, client: TestClient, db_session: Session) -> None:
+        _user, article_id = self._song(client, db_session)
+        updated_at = client.get(f"/api/v1/articles/{article_id}").json()["updated_at"]
+        client.post("/api/v1/auth/logout")
+        _login_as(client, db_session, username="bailey_jones", email="bailey@example.com")
+
+        body = {"text": "Gekapert", "expected_updated_at": updated_at}
+        assert client.patch(f"/api/v1/articles/{article_id}/text", json=body).status_code == 404
+        preview = client.post(f"/api/v1/articles/{article_id}/text/preview", json=body)
+        assert preview.status_code == 404
+
+    def test_reanchors_occurrences_and_preview_matches(
+        self, client: TestClient, db_session: Session, fake_translation_provider
+    ) -> None:
+        _user, article_id = self._song(client, db_session)
+        nacht = _save_word(client, article_id, "Nacht")
+        stadt = _save_word(client, article_id, "Stadt")
+        dich = _save_word(client, article_id, "dich")
+        before = {
+            word: row.context_translation
+            for word, row in _occurrences(db_session, article_id).items()
+        }
+        assert before["Stadt"] is not None
+        calls_before = len(fake_translation_provider.calls)
+
+        # A line inserted above (everything shifts), a word added in Stadt's line, and
+        # dich's line deleted.
+        new_text = (
+            "[Strophe 1]\nEin neuer Anfang\nIch lauf durch die Nacht\nDie Stadt ist noch so wach"
+        )
+        updated_at = client.get(f"/api/v1/articles/{article_id}").json()["updated_at"]
+        body = {"text": new_text, "expected_updated_at": updated_at}
+        preview = client.post(f"/api/v1/articles/{article_id}/text/preview", json=body)
+        assert preview.status_code == 200
+        assert preview.json() == {
+            "kept": 0,
+            "moved": 2,
+            "lost": [{"word": "dich", "line": "Und ich denk an dich"}],
+            "context_changed": 1,
+        }
+        # The dry run wrote nothing.
+        assert set(_occurrences(db_session, article_id)) == {"Nacht", "Stadt", "dich"}
+
+        response = client.patch(f"/api/v1/articles/{article_id}/text", json=body)
+
+        assert response.status_code == 200
+        assert response.json()["original_text"] == new_text
+        after = _occurrences(db_session, article_id)
+        assert set(after) == {"Nacht", "Stadt"}
+        assert after["Nacht"].start_offset == new_text.index("Nacht")
+        assert after["Nacht"].context_line == "Ich lauf durch die Nacht"
+        assert after["Nacht"].context_translation == before["Nacht"]
+        assert after["Stadt"].start_offset == new_text.index("Stadt")
+        assert after["Stadt"].context_line == "Die Stadt ist noch so wach"
+        assert after["Stadt"].context_translation is None
+        # The lost word's item stays, even though that was its last occurrence.
+        assert client.get(f"/api/v1/vocabulary/{dich['item']['id']}").status_code == 200
+        detail = client.get(f"/api/v1/vocabulary/{stadt['item']['id']}").json()
+        assert detail["occurrences"][0]["needs_translation"] is True
+        assert client.get(f"/api/v1/vocabulary/{nacht['item']['id']}").status_code == 200
+        # Neither the preview nor the save called DeepL.
+        assert len(fake_translation_provider.calls) == calls_before
+        # Highlights follow: the occurrence summaries carry the new offsets.
+        summaries = client.get(f"/api/v1/articles/{article_id}/vocabulary-occurrences").json()
+        assert sorted(s["start_offset"] for s in summaries) == [
+            new_text.index("Nacht"),
+            new_text.index("Stadt"),
+        ]
+
+    def test_analysis_is_recomputed_for_the_new_text(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _user, article_id = self._song(client, db_session)
+        client.get(f"/api/v1/articles/{article_id}/analysis")
+
+        assert self._edit(client, article_id, EDIT_LYRICS + "\nMorgenrot").status_code == 200
+
+        tokens = client.get(f"/api/v1/articles/{article_id}/analysis").json()["tokens"]
+        assert "Morgenrot" in [token["text"] for token in tokens]
+        count = db_session.scalar(
+            text("SELECT count(*) FROM article_analyses WHERE article_id = :id"),
+            {"id": article_id},
+        )
+        assert count == 1
+
+    def test_applies_lyrics_cleanup_and_rejects_only_leftovers(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _user, article_id = self._song(client, db_session)
+
+        response = self._edit(
+            client, article_id, "12 Contributors\nNachtlicht Lyrics\n" + EDIT_LYRICS + "3Embed"
+        )
+
+        assert response.status_code == 200
+        assert response.json()["original_text"] == EDIT_LYRICS
+        empty = self._edit(client, article_id, "12 Contributors\nEmbed")
+        assert empty.status_code == 422
+        assert empty.json()["detail"]["code"] == "lyrics_empty"
+
+    def test_normalizes_to_nfc(self, client: TestClient, db_session: Session) -> None:
+        _user, article_id = self._song(client, db_session)
+
+        response = self._edit(client, article_id, unicodedata.normalize("NFD", "Über Brücken"))
+
+        assert response.json()["original_text"] == "Über Brücken"
+
+    def test_decks_song_metadata_and_last_opened_untouched(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _user, article_id = self._song(client, db_session)
+        _save_word(client, article_id, "Nacht")
+        client.post(f"/api/v1/articles/{article_id}/open")
+        deck = client.post(f"/api/v1/decks/from-article/{article_id}").json()["deck"]
+        before = client.get(f"/api/v1/articles/{article_id}").json()
+
+        response = self._edit(client, article_id, "Neuer Anfang\n" + EDIT_LYRICS)
+
+        after = response.json()
+        assert after["song"] == before["song"]
+        assert after["title"] == before["title"]
+        assert after["last_opened_at"] == before["last_opened_at"]
+        assert after["song_deck_id"] == deck["id"]
+        assert client.get(f"/api/v1/decks/{deck['id']}").json()["total_count"] == 1
+
+    def test_genius_metadata_is_read_only(self, client: TestClient, db_session: Session) -> None:
+        _user, article_id = self._song(client, db_session)
+
+        response = self._edit(client, article_id, EDIT_LYRICS, title="Anderer Titel")
+
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "metadata_read_only"
+
+    def test_manual_song_can_change_title_and_artist(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _user, article_id = self._song(
+            client, db_session, genius_song_id=None, genius_url=None, cover_url=None
+        )
+
+        response = self._edit(
+            client, article_id, EDIT_LYRICS, title=" Morgenlicht ", artist="Die Ausgedachten"
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["title"] == "Morgenlicht"
+        assert body["song"]["title"] == "Morgenlicht"
+        assert body["song"]["primary_artist"] == "Die Ausgedachten"
+
+    def test_text_article_reanchors_by_sentence(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        _login_as(client, db_session, username="alex_morgan", email="alex@example.com")
+        article_id = client.post(
+            "/api/v1/articles", json={"original_text": "Der Hund schläft. Die Katze spielt."}
+        ).json()["id"]
+        _save_word(client, article_id, "Katze")
+        translation = _occurrences(db_session, article_id)["Katze"].context_translation
+
+        response = self._edit(client, article_id, "Der alte Hund schläft. Die Katze spielt.")
+
+        assert response.status_code == 200
+        katze = _occurrences(db_session, article_id)["Katze"]
+        assert katze.context_line == "Die Katze spielt."
+        assert katze.context_translation == translation
